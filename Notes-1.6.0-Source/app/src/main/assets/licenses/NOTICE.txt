@@ -1,0 +1,11 @@
+Заметки · Webforgelabs
+
+AndroidX libraries, including AndroidX Biometric
+Copyright The Android Open Source Project
+Licensed under the Apache License, Version 2.0.
+A copy of the license is included in Apache-2.0.txt.
+
+Material Design Icons · Fingerprint
+Copyright Google LLC
+Apache License, Version 2.0. The Fingerprint SVG path was packaged as an Android vector drawable and tinted by Notes.
+Upstream: https://github.com/google/material-design-icons

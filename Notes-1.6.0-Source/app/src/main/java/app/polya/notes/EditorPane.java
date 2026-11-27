@@ -1,0 +1,790 @@
+package app.polya.notes;
+
+import static app.polya.notes.AppLanguage.t;
+
+import android.animation.ValueAnimator;
+import android.content.Context;
+import android.graphics.*;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.*;
+import android.text.style.CharacterStyle;
+import android.text.style.UpdateAppearance;
+import android.view.*;
+import android.view.inputmethod.EditorInfo;
+import android.widget.*;
+import org.json.JSONArray;
+import java.io.File;
+import java.util.*;
+import java.util.regex.*;
+
+final class EditorPane extends LinearLayout {
+    private static final Pattern MARKDOWN_PREFIX = Pattern.compile("^(#{1,3}|[-*]|>|- \\[ \\]|- \\[x\\]|[0-9]+\\.) $");
+    private static final Pattern HASHTAG = Pattern.compile("(?:^|\\s)#([\\p{L}\\p{N}_/-]*)$");
+    private static final Pattern MARKDOWN_INLINE = Pattern.compile("(\\*\\*|~~|`)([^\\n]+?)\\1$");
+    final MainActivity host;
+    final Design d;
+    final NotesStore.Note note;
+    final boolean readOnly;
+    final EditText title;
+    final EditText body;
+    final ScrollView scroll;
+    private final LinearLayout assets, tagLine, formatting, suggestions;
+    private final TextView date;
+    private GlassBackdrop toolbarBackdrop;
+    private final LinearLayout editorControls;
+    private Design.Glyph textTool, checkTool, listTool;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Deque<Draft> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
+    private final Map<String, Boolean> typing = new LinkedHashMap<>();
+    private String pendingBlock;
+    private boolean internal, keyboard;
+    private int editStart, editCount;
+    private long lastHistory;
+    private final Runnable save = this::flush;
+
+    private static final class Draft {
+        final String title, body;
+        final JSONArray styles;
+        final int start, end;
+        Draft(String title, String body, JSONArray styles, int start, int end) {
+            this.title = title; this.body = body; this.styles = styles; this.start = start; this.end = end;
+        }
+    }
+
+    EditorPane(MainActivity activity, NotesStore.Note note) {
+        super(activity);
+        host = activity; this.note = note; d = activity.d; readOnly = note.state == NotesStore.TRASH;
+        setOrientation(VERTICAL);
+        setBackgroundColor(d.paper);
+        setFocusableInTouchMode(true);
+
+        LinearLayout header = d.row();
+        header.setPadding(d.dp(10), d.dp(5), d.dp(10), d.dp(5));
+        header.addView(d.button("back", t(R.string.ui_back_to_notes), d.text, host::closeEditor));
+        date = d.label("", 12.5f, d.muted, Design.MEDIUM);
+        date.setGravity(Gravity.CENTER);
+        header.addView(date, new LayoutParams(0, -2, 1f));
+        header.addView(d.button("copy", t(R.string.ui_copy_all), d.text, () -> { flush(); host.copyNote(note); }));
+        header.addView(d.button("more", t(R.string.ui_note_actions), d.text, () -> { flush(); host.noteActions(note); }));
+        addView(header, new LayoutParams(-1, -2));
+        addView(d.rule());
+
+        scroll = new ScrollView(host);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.setVerticalScrollBarEnabled(false);
+        FrameLayout workspace = new FrameLayout(host);
+        FrameLayout pageViewport=new FrameLayout(host);
+        pageViewport.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
+        workspace.addView(pageViewport,new FrameLayout.LayoutParams(-1,-1));
+        addView(workspace, new LayoutParams(-1, 0, 1f));
+        LinearLayout page = d.column();
+        page.setPadding(d.dp(24), d.dp(28), d.dp(24), d.dp(36));
+        scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
+        page.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            int side = Math.max(d.dp(24), (scroll.getWidth()-d.dp(720))/2);
+            if (page.getPaddingLeft() != side) page.setPadding(side, d.dp(28), side, d.dp(36));
+        });
+
+        tagLine = d.row();
+        page.addView(tagLine, new LayoutParams(-1, -2));
+        title = field(new EditorInput(d.context), 34, Design.DISPLAY, t(R.string.ui_title), t(R.string.ui_note_title));
+        title.setLetterSpacing(-.033f);
+        title.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES |
+            android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        title.setTypeface(Design.DISPLAY);
+        title.setLineSpacing(d.dp(2), 1);
+        title.setText(note.title);
+        page.addView(title, new LayoutParams(-1, -2));
+
+        body = new BodyEdit(d.context);
+        body.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE |
+            android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | android.text.InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
+        field(body, host.editorSize(), Design.SANS, t(R.string.ui_start_writing), t(R.string.ui_note_text));
+        body.setHighlightColor(d.dark ? 0xff43474e : 0xffd8dfe7);
+        body.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_ENTER_ACTION);
+        body.setLineSpacing(d.dp(4), 1.16f);
+        body.setMinHeight(d.dp(148));
+        body.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_HIGH_QUALITY);
+        body.setText(RichText.decode(note.body, note.styles, d));
+        body.setSelection(Math.max(0, Math.min(note.cursor, body.length())));
+        LayoutParams bodyParams = new LayoutParams(-1, -2); bodyParams.topMargin = d.dp(15);
+        page.addView(body, bodyParams);
+
+        assets = d.column();
+        page.addView(assets, new LayoutParams(-1, -2));
+        refreshAssets();
+        refreshDetails();
+
+        suggestions = d.row();
+        suggestions.setPadding(d.dp(16),0,d.dp(16),0);
+        suggestions.setVisibility(GONE);
+        editorControls=d.column();
+        LinearLayout controls=editorControls;
+        controls.addView(suggestions,new LayoutParams(-1,-2));
+        formatting = d.row();
+        formatting.setPadding(d.dp(3), d.dp(2), d.dp(3), d.dp(2));
+        HorizontalScrollView ribbon = new HorizontalScrollView(host);
+        ribbon.setHorizontalScrollBarEnabled(false);
+        ribbon.setFillViewport(true);
+        FrameLayout toolbar=new FrameLayout(host);
+        toolbarBackdrop=d.floatingSurface(toolbar,pageViewport,d.paper,23,false);
+        scroll.setOnScrollChangeListener((view,x,y,oldX,oldY) -> refreshGlass());
+        ribbon.addView(formatting);
+        toolbar.addView(ribbon,new FrameLayout.LayoutParams(-1,-1));
+
+        textTool=addTool("text", t(R.string.ui_text_formatting), this::formats);
+        checkTool=addTool("box", t(R.string.ui_checklist), () -> lineStyle(RichText.OPEN));
+        listTool=addTool("list", t(R.string.ui_list_options), this::blocks);
+        addTool("clip", t(R.string.ui_add_attachment), host::attachmentActions);
+        View separator = new View(host);
+        separator.setBackgroundColor(d.line);
+        LayoutParams sep = new LayoutParams(d.dp(1), d.dp(22)); sep.setMargins(d.dp(4),0,d.dp(4),0);
+        formatting.addView(separator, sep);
+        addTool("undo", t(R.string.ui_undo_edit), () -> travel(undo,redo));
+        addTool("redo", t(R.string.ui_redo_edit), () -> travel(redo,undo));
+        LayoutParams tools = new LayoutParams(-1,d.dp(52)); tools.setMargins(d.dp(14),d.dp(6),d.dp(14),d.dp(8));
+        tools.gravity=Gravity.CENTER_HORIZONTAL;
+        if (!readOnly) {
+            controls.addView(toolbar, tools);
+            workspace.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+            controls.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+                int width=Math.min(r-l-d.dp(28),d.dp(410));
+                if (width>0 && tools.width!=width) {
+                    tools.width=width;
+                    toolbar.setLayoutParams(tools);
+                }
+                int reserved=b-t;
+                if (scroll.getPaddingBottom()!=reserved) scroll.setPadding(0,0,0,reserved);
+                refreshGlass();
+            });
+            refreshTools();
+        }
+
+        if (readOnly) {
+            for (EditText field : new EditText[]{title,body}) {
+                field.setTextIsSelectable(true);
+                field.setKeyListener(null);
+            }
+            TextView restore = d.action(t(R.string.ui_restore_note), () -> host.restore(Collections.singletonList(note)));
+            addView(restore, new LayoutParams(-1,-2));
+        } else {
+            title.addTextChangedListener(watcher(false));
+            body.addTextChangedListener(watcher(true));
+        }
+        if (note.protectedNote()) {
+            setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+            for (EditText input:new EditText[]{title,body}) {
+                input.setSaveEnabled(false);
+                input.setImeOptions(input.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+                input.setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP);
+                ActionMode.Callback privateActions=new ActionMode.Callback() {
+                    @Override public boolean onCreateActionMode(ActionMode mode,Menu menu) { restrictSelection(menu); return true; }
+                    @Override public boolean onPrepareActionMode(ActionMode mode,Menu menu) { return restrictSelection(menu); }
+                    @Override public boolean onActionItemClicked(ActionMode mode,MenuItem item) { return false; }
+                    @Override public void onDestroyActionMode(ActionMode mode) {}
+                };
+                input.setCustomSelectionActionModeCallback(privateActions);
+                input.setCustomInsertionActionModeCallback(privateActions);
+            }
+        }
+        requestFocus();
+    }
+
+    void discardPrivate() {
+        handler.removeCallbacks(save);
+        internal=true;
+        title.getText().clear();
+        body.getText().clear();
+        undo.clear(); redo.clear(); typing.clear();
+        assets.removeAllViews();
+        suggestions.removeAllViews();
+        tagLine.removeAllViews();
+        note.title=""; note.body=""; note.cursor=0;
+        note.styles=new JSONArray();
+        note.tags.clear(); note.attachments.clear();
+    }
+
+    void focusNewNote() {
+        title.requestFocus();
+        title.post(() -> {
+            if (host.editor != this || !title.isAttachedToWindow() || !title.hasFocus()) return;
+            if (android.os.Build.VERSION.SDK_INT>=30) {
+                WindowInsetsController controller=title.getWindowInsetsController();
+                if (controller!=null) { controller.show(WindowInsets.Type.ime()); return; }
+            }
+            host.showKeyboard(title);
+        });
+    }
+
+    private <V extends EditText> V field(V input, float size, Typeface type, String hint, String description) {
+        input.setBackgroundColor(Color.TRANSPARENT);
+        input.setPadding(0,d.dp(3),0,d.dp(6));
+        input.setTextSize(size); input.setTypeface(type);
+        input.setTextColor(d.text); input.setHintTextColor(d.muted);
+        d.tuneInput(input); input.setGravity(Gravity.TOP | Gravity.START);
+        input.setContentDescription(description);
+        input.setHint(hint); input.setIncludeFontPadding(false);
+        input.setHorizontallyScrolling(false);
+        return input;
+    }
+
+    private Design.Glyph addTool(String icon, String label, Runnable click) {
+        Design.Glyph tool = d.button(icon, label, d.text, () -> { host.haptic(this); click.run(); });
+        tool.setFocusable(false);
+        tool.setBackground(null);
+        tool.setStateListAnimator(null);
+        tool.drawSelectedState=false;
+        formatting.addView(tool, new LayoutParams(d.dp(48),d.dp(48),1));
+        return tool;
+    }
+
+    private void refreshTools() {
+        if (textTool==null || readOnly) return;
+        Editable contents=body.getText();
+        int cursor=Math.max(0,body.getSelectionStart());
+        int end=Math.max(cursor,body.getSelectionEnd());
+        if (cursor==end) cursor=Math.max(0,cursor-1);
+        boolean formatted=false;
+        for (String kind : new String[]{"b","i","u","s","mark","code","link"}) {
+            Boolean typingStyle=typing.get(kind);
+            boolean active=cursor!=end && RichText.covers(contents,kind,cursor,end);
+            if (typingStyle!=null ? typingStyle : active) { formatted=true; break; }
+        }
+        textTool.setSelected(formatted);
+        int line=lineStart(contents,Math.max(0,body.getSelectionStart()));
+        String prefix=marker(contents.subSequence(line,lineEnd(contents,line)).toString());
+        checkTool.setSelected(prefix.equals(RichText.OPEN) || prefix.equals(RichText.DONE));
+        listTool.setSelected((!prefix.isEmpty() && !checkTool.isSelected()) || pendingBlock!=null);
+    }
+
+    void moveToolsWithIme(int offset) { editorControls.setTranslationY(offset); }
+
+    void refreshGlass() { if (toolbarBackdrop!=null) toolbarBackdrop.refresh(); }
+
+    void setKeyboard(boolean visible) {
+        if (keyboard == visible) return;
+        keyboard = visible;
+        refreshSuggestions();
+    }
+
+    void refreshDetails() {
+        date.setText(host.fullDate(note.modified));
+        date.setMaxLines(1);
+        date.setEllipsize(TextUtils.TruncateAt.END);
+        tagLine.removeAllViews();
+        StringBuilder line = new StringBuilder(note.folder);
+        for (String tag : note.tags) {
+            if (line.length() > 0) line.append("  ·  ");
+            line.append('#').append(tag);
+        }
+        if (line.length() == 0) { tagLine.setVisibility(GONE); return; }
+        tagLine.setVisibility(VISIBLE);
+        TextView names = d.label(line.toString(), 13, d.muted, Design.MEDIUM);
+        names.setPadding(0,0,0,d.dp(14));
+        tagLine.addView(names, new LayoutParams(-1,-2));
+    }
+
+    void refreshAssets() {
+        assets.removeAllViews();
+        refreshGlass();
+        for (NotesStore.Attachment a : note.attachments) {
+            boolean image=a.mime.startsWith("image/");
+            LinearLayout tile=d.column();
+            tile.setBackground(d.shape(d.inset,15,0));
+            tile.setClipToOutline(true);
+            LayoutParams params = new LayoutParams(-1,-2); params.topMargin = d.dp(12);
+            assets.addView(tile,params);
+            if (image) {
+                ImageView thumbnail = new ImageView(host);
+                thumbnail.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                thumbnail.setAdjustViewBounds(true);
+                thumbnail.setMaxHeight(d.dp(340));
+                thumbnail.setContentDescription(t(R.string.ui_open) + a.name);
+                thumbnail.setOnClickListener(v -> host.showAttachment(a));
+                tile.addView(thumbnail,new LayoutParams(-1,-2));
+                host.loadImage(a,thumbnail,1200,note.protectedNote());
+            }
+            LinearLayout controls=d.row();
+            LinearLayout details=d.row();
+            details.setPadding(d.dp(5),d.dp(4),d.dp(6),d.dp(4));
+            details.setMinimumHeight(d.dp(48));
+            details.setBackground(d.touch(Color.TRANSPARENT,12));
+            details.setOnClickListener(v -> host.showAttachment(a));
+            Design.Glyph glyph = new Design.Glyph(host,image ? "image" : "clip",d.muted);
+            glyph.scale=17;
+            details.addView(glyph,new LayoutParams(d.dp(33),d.dp(33)));
+            TextView name=d.label(a.name,13,d.text,Design.MEDIUM);
+            name.setMaxLines(2); name.setEllipsize(TextUtils.TruncateAt.END);
+            details.addView(name,new LayoutParams(0,-2,1));
+            controls.addView(details,new LayoutParams(0,-2,1));
+            Design.Glyph options=d.button("more",t(R.string.ui_attachment_actions)+a.name,d.muted,
+                () -> host.attachmentMenu(note,a,readOnly));
+            options.scale=18;
+            controls.addView(options,new LayoutParams(d.dp(48),d.dp(48)));
+            tile.addView(controls,new LayoutParams(-1,-2));
+        }
+    }
+
+    private TextWatcher watcher(boolean contents) {
+        return new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                if (internal) return;
+                editStart=start; editCount=after;
+                remember(false);
+            }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable value) {
+                if (internal) return;
+                internal = true;
+                if (contents) {
+                    int end = Math.min(value.length(), editStart + editCount);
+                    if (editCount > 0) {
+                        for (Map.Entry<String,Boolean> mode : typing.entrySet()) {
+                            if (mode.getValue()) RichText.extend(value,mode.getKey(),"",editStart,end,d);
+                            else RichText.clear(value,mode.getKey(),editStart,end);
+                        }
+                        if (pendingBlock != null && value.charAt(end - 1) != '\n')
+                            RichText.extend(value,pendingBlock,"",lineStart(value,end),end,d);
+                        if (BaseInputConnectionHelper.compositionEnd(value) < 0) markdown(value,end);
+                    }
+                    RichText.decorate(value,d);
+                }
+                internal = false;
+                queueSave();
+                if (contents) body.post(EditorPane.this::refreshSuggestions);
+            }
+        };
+    }
+
+    private void markdown(Editable text, int cursor) {
+        int start = lineStart(text,cursor);
+        if (cursor <= 0) return;
+        char last = text.charAt(cursor - 1);
+        if (last == '\n') {
+            int preceding = lineStart(text,cursor-1);
+            String line = text.subSequence(preceding,cursor-1).toString();
+            if (line.equals("---")) {
+                text.replace(preceding,cursor-1,RichText.RULE);
+                return;
+            }
+            String prefix = marker(line);
+            if (!prefix.isEmpty() && prefix.length() == line.length()) {
+                text.delete(preceding,cursor);
+                pendingBlock = null;
+                return;
+            }
+            if (!prefix.isEmpty()) {
+                if (prefix.equals(RichText.DONE)) prefix = RichText.OPEN;
+                if (prefix.matches("[0-9]+\\. ")) {
+                    try { prefix = (Integer.parseInt(prefix.substring(0,prefix.length()-2)) + 1) + ". "; }
+                    catch (NumberFormatException ignored) { prefix = "1. "; }
+                }
+                text.insert(cursor,prefix);
+            }
+            pendingBlock = null;
+            return;
+        }
+        String line = text.subSequence(start,cursor).toString();
+        Matcher prefix = MARKDOWN_PREFIX.matcher(line);
+        if (last == ' ' && (line.equals("• [ ] ") || line.equals("• [x] "))) {
+            text.replace(start,cursor,line.equals("• [x] ") ? RichText.DONE : RichText.OPEN);
+            return;
+        }
+        if (last == ' ' && prefix.matches()) {
+            String type = prefix.group(1);
+            if (type.startsWith("#")) {
+                text.delete(start,cursor);
+                pendingBlock = "h" + type.length();
+            } else if (!type.matches("[0-9]+\\.")) {
+                String replacement = type.equals(">") ? RichText.QUOTE : type.equals("- [x]") ? RichText.DONE :
+                    type.equals("- [ ]") ? RichText.OPEN : RichText.BULLET;
+                text.replace(start,cursor,replacement);
+            }
+            return;
+        }
+        Matcher inline = MARKDOWN_INLINE.matcher(line);
+        if (inline.find() && !inline.group(2).trim().isEmpty()) {
+            int a = start + inline.start();
+            String type = inline.group(1);
+            String middle = inline.group(2);
+            text.replace(a,cursor,middle);
+            RichText.extend(text,type.equals("**") ? "b" : type.equals("~~") ? "s" : "code","",a,a+middle.length(),d);
+        }
+    }
+
+    private static final class BaseInputConnectionHelper {
+        static int compositionEnd(Spannable text) { return android.view.inputmethod.BaseInputConnection.getComposingSpanEnd(text); }
+    }
+
+    private static int lineStart(CharSequence text, int at) {
+        for (int i = Math.min(at,text.length())-1; i >= 0; i--) if (text.charAt(i) == '\n') return i+1;
+        return 0;
+    }
+    private static int lineEnd(CharSequence text, int at) {
+        for (int i = Math.max(0,at); i < text.length(); i++) if (text.charAt(i) == '\n') return i;
+        return text.length();
+    }
+    private static String marker(String line) {
+        for (String prefix : new String[]{RichText.BULLET,RichText.OPEN,RichText.DONE,RichText.QUOTE})
+            if (line.startsWith(prefix)) return prefix;
+        Matcher numbered = Pattern.compile("^[0-9]+\\. ").matcher(line);
+        return numbered.find() ? numbered.group() : "";
+    }
+
+    private Draft snapshot() {
+        return new Draft(title.getText().toString(),body.getText().toString(),RichText.encode(body.getText()),
+            Math.max(0,body.getSelectionStart()),Math.max(0,body.getSelectionEnd()));
+    }
+    private void remember(boolean force) {
+        long time = android.os.SystemClock.elapsedRealtime();
+        if (force || time - lastHistory > 600 || undo.isEmpty()) {
+            if (undo.size() >= 50) undo.removeLast();
+            undo.push(snapshot());
+        }
+        lastHistory = force ? 0 : time;
+        redo.clear();
+    }
+    private void travel(Deque<Draft> from, Deque<Draft> to) {
+        if (from.isEmpty()) { host.message(t(R.string.ui_nothing_to_undo)); return; }
+        Draft next = from.pop();
+        to.push(snapshot());
+        internal = true;
+        title.setText(next.title);
+        body.setText(RichText.decode(next.body,next.styles,d));
+        body.setSelection(Math.min(next.start,body.length()),Math.min(next.end,body.length()));
+        typing.clear(); pendingBlock = null; lastHistory = 0;
+        internal = false;
+        queueSave();
+    }
+    private void queueSave() {
+        refreshGlass();
+        refreshTools();
+        if (!handler.hasCallbacks(save)) handler.postDelayed(save,92);
+    }
+
+    void flush() {
+        handler.removeCallbacks(save);
+        if (readOnly) return;
+        Draft s = snapshot();
+        boolean changed = !s.title.equals(note.title) || !s.body.equals(note.body) || !s.styles.toString().equals(note.styles.toString());
+        boolean cursorChanged = note.cursor != s.end;
+        note.title = s.title; note.body = s.body; note.styles = s.styles; note.cursor = s.end;
+        host.saveDraft(note, changed, cursorChanged);
+        if (changed) date.setText(host.fullDate(note.modified));
+    }
+
+    private void formats() {
+        host.sheet(t(R.string.ui_text_format),
+            host.under(t(R.string.ui_typeface),format("bold",t(R.string.ui_bold),"b")),
+            format("italic",t(R.string.ui_italic),"i"),
+            format("underline",t(R.string.ui_underline),"u"),
+            format("strike",t(R.string.ui_strikethrough),"s"),
+            host.under(t(R.string.ui_highlights_and_links),format("highlight",t(R.string.ui_highlight),"mark")),
+            format("code",t(R.string.ui_inline_code),"code"),
+            host.editorChoice("link",t(R.string.ui_link),inlineActive("link"),this::link));
+    }
+
+    private MainActivity.Item format(String icon,String label,String kind) {
+        return host.editorChoice(icon,label,inlineActive(kind),() -> inline(kind,""));
+    }
+
+    private boolean inlineActive(String kind) {
+        int[] range=selection();
+        if (range[0]!=range[1]) return RichText.covers(body.getText(),kind,range[0],range[1]);
+        Boolean next=typing.get(kind);
+        return next!=null ? next : range[0]>0 && RichText.covers(body.getText(),kind,range[0]-1,range[0]);
+    }
+
+    private void blocks() {
+        String style=selectedBlockStyle();
+        ArrayList<MainActivity.Item> actions=new ArrayList<>();
+        actions.add(host.under(t(R.string.ui_text),host.editorChoice("text",t(R.string.ui_plain_text),"".equals(style),() -> block(""))));
+        actions.add(host.editorChoice("heading",t(R.string.ui_heading_1),"h1".equals(style),() -> block("h1")));
+        actions.add(host.editorChoice("heading",t(R.string.ui_heading_2),"h2".equals(style),() -> block("h2")));
+        actions.add(host.editorChoice("heading",t(R.string.ui_heading_3),"h3".equals(style),() -> block("h3")));
+        actions.add(host.under(t(R.string.ui_lists),host.editorChoice("list",t(R.string.ui_bulleted_list),RichText.BULLET.equals(style),() -> lineStyle(RichText.BULLET))));
+        actions.add(host.editorChoice("ordered",t(R.string.ui_numbered_list),"1. ".equals(style),() -> lineStyle("1. ")));
+        actions.add(host.editorChoice("box",t(R.string.ui_checklist),RichText.OPEN.equals(style),() -> lineStyle(RichText.OPEN)));
+        Editable text=body.getText();
+        int start=lineStart(text,selection()[0]);
+        String current=marker(text.subSequence(start,lineEnd(text,start)).toString());
+        if (current.equals(RichText.OPEN) || current.equals(RichText.DONE)) {
+            actions.add(host.item("check",current.equals(RichText.DONE) ? t(R.string.ui_uncheck) : t(R.string.ui_mark_complete),() -> toggleCheck(start)));
+        }
+        actions.add(host.under(t(R.string.ui_blocks),host.editorChoice("quote",t(R.string.ui_quote),RichText.QUOTE.equals(style),() -> lineStyle(RichText.QUOTE))));
+        actions.add(host.item("rule",t(R.string.ui_divider),this::rule));
+        actions.add(host.editorChoice("code",t(R.string.ui_code_block),"codeblock".equals(style),() -> block("codeblock")));
+        host.sheet(t(R.string.ui_paragraph_style),actions.toArray(new MainActivity.Item[0]));
+    }
+
+    private String selectedBlockStyle() {
+        Editable text=body.getText();
+        int[] range=selection();
+        int start=lineStart(text,range[0]);
+        int last=lineStart(text,Math.max(range[0],range[1]-1));
+        String style=lineKind(text,start);
+        for (int end=lineEnd(text,start); end<last; end=lineEnd(text,end+1)) {
+            if (!style.equals(lineKind(text,end+1))) return null;
+        }
+        return style;
+    }
+
+    private String lineKind(Editable text,int start) {
+        int end=lineEnd(text,start);
+        String prefix=marker(text.subSequence(start,end).toString());
+        if (prefix.equals(RichText.DONE)) return RichText.OPEN;
+        if (!prefix.isEmpty()) return Character.isDigit(prefix.charAt(0)) ? "1. " : prefix;
+        if (start==end && pendingBlock!=null) return pendingBlock;
+        for (String kind : new String[]{"h1","h2","h3","codeblock"}) {
+            if (start<end && RichText.covers(text,kind,start,end)) return kind;
+        }
+        return "";
+    }
+
+    private int[] selection() {
+        int a = Math.max(0,body.getSelectionStart()), b = Math.max(0,body.getSelectionEnd());
+        return new int[]{Math.min(a,b),Math.max(a,b)};
+    }
+    private void returnToText() {
+        if (body.hasFocus()) return;
+        body.requestFocus();
+    }
+
+    private void inline(String kind, String value) {
+        int[] selected = selection();
+        Editable text = body.getText();
+        int start = selected[0], end = selected[1];
+        if (start == end) {
+            boolean active = typing.containsKey(kind) ? typing.get(kind) :
+                start > 0 && RichText.covers(text,kind,start-1,start);
+            typing.put(kind,!active);
+            refreshTools();
+            returnToText();
+            return;
+        }
+        remember(true);
+        boolean remove = RichText.covers(text,kind,start,end) && !kind.equals("link");
+        RichText.clear(text,kind,start,end);
+        if (!remove) RichText.extend(text,kind,value,start,end,d);
+        returnToText();
+        body.setSelection(start,end);
+        queueSave();
+    }
+    private void link() {
+        int[] selection = selection();
+        host.input(t(R.string.ui_link),"https://", "", raw -> {
+            String url = host.webUrl(raw);
+            if (url == null) { host.message(t(R.string.ui_enter_an_http_or_https_address)); return; }
+            if (selection[0] == selection[1]) {
+                edit(() -> {
+                    body.getText().insert(selection[0],url);
+                    RichText.set(body.getText(),"link",url,selection[0],selection[0]+url.length(),d);
+                    body.setSelection(selection[0]+url.length());
+                });
+            } else {
+                body.setSelection(selection[0],selection[1]);
+                inline("link",url);
+            }
+        });
+    }
+
+    private void block(String type) {
+        int[] selected = selection();
+        Editable text = body.getText();
+        int start = lineStart(text,selected[0]), end = lineEnd(text,selected[1]);
+        remember(true);
+        for (String old : new String[]{"h1","h2","h3","codeblock"}) RichText.clear(text,old,start,end);
+        if (!type.isEmpty()) {
+            RichText.set(text,type,"",start,end,d);
+            pendingBlock = type;
+        } else {
+            pendingBlock = null;
+            lineStyle("");
+        }
+        returnToText();
+        queueSave();
+    }
+    private void lineStyle(String prefix) {
+        int[] selected = selection();
+        Editable text = body.getText();
+        int first = lineStart(text,selected[0]), last = lineStart(text,selected[1]);
+        edit(() -> {
+            ArrayList<Integer> starts = new ArrayList<>();
+            for (int position = first; position <= last;) {
+                starts.add(position);
+                int end = lineEnd(text,position);
+                if (end == text.length()) break;
+                position = end+1;
+            }
+            String prior = marker(text.subSequence(first,lineEnd(text,first)).toString());
+            boolean remove = !prefix.isEmpty() && prior.equals(prefix);
+            int cursorDelta = 0;
+            for (int i = starts.size()-1; i >= 0; i--) {
+                int start = starts.get(i);
+                String old = marker(text.subSequence(start,lineEnd(text,start)).toString());
+                String next = remove ? "" : prefix.equals("1. ") ? (i+1) + ". " : prefix;
+                text.replace(start,start+old.length(),next);
+                cursorDelta += next.length() - old.length();
+            }
+            body.setSelection(Math.max(first,Math.min(text.length(),selected[1]+cursorDelta)));
+        });
+    }
+
+    private void rule() {
+        int[] range = selection();
+        edit(() -> {
+            String lead = range[0] == lineStart(body.getText(),range[0]) ? "" : "\n";
+            String insertion = lead + RichText.RULE + "\n";
+            body.getText().replace(range[0],range[1],insertion);
+            body.setSelection(range[0] + insertion.length());
+        });
+    }
+
+    private void toggleCheck(int at) {
+        edit(() -> body.getText().replace(at,at+1,body.getText().charAt(at)=='☑' ? "☐" : "☑"));
+        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        Editable text=body.getText();
+        CheckFeedback feedback=new CheckFeedback();
+        feedback.color=d.muted;
+        text.setSpan(feedback,at,at+1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        ValueAnimator animator=ValueAnimator.ofArgb(d.muted,d.accent);
+        animator.setDuration(155);
+        animator.setInterpolator(Design.EASE);
+        animator.addUpdateListener(frame -> {
+            if (body.getText()==text) {
+                feedback.color=(Integer)frame.getAnimatedValue();
+                body.invalidate();
+            }
+        });
+        animator.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator finished) {
+                text.removeSpan(feedback);
+            }
+        });
+        animator.start();
+    }
+
+    private static final class CheckFeedback extends CharacterStyle implements UpdateAppearance {
+        int color;
+        @Override public void updateDrawState(TextPaint paint) { paint.setColor(color); }
+    }
+    private void edit(Runnable update) {
+        remember(true);
+        internal = true;
+        try { update.run(); RichText.decorate(body.getText(),d); }
+        finally { internal = false; }
+        returnToText();
+        queueSave();
+        host.haptic(body);
+    }
+
+    private void refreshSuggestions() {
+        if (suggestions == null || body == null) return;
+        refreshTools();
+        boolean wasVisible=suggestions.getVisibility()==VISIBLE;
+        String prefix = keyboard && body.hasFocus() ? tagPrefix() : null;
+        suggestions.removeAllViews();
+        if (prefix == null) { suggestions.setVisibility(GONE); return; }
+        suggestions.setVisibility(VISIBLE);
+        if (!wasVisible) Design.enter(suggestions,d.dp(5));
+        List<String> existing = host.tagSuggestions(prefix);
+        if (!existing.isEmpty()) {
+            String tag = existing.get(0);
+            suggestions.addView(d.action("#"+tag, () -> host.attachTag(note,tag)),new LayoutParams(-2,-2));
+        }
+        suggestions.addView(d.action(existing.isEmpty() ? t(R.string.ui_add_tag) : t(R.string.ui_all_tags), () -> host.noteTags(note)),
+            new LayoutParams(-2,-2));
+    }
+
+    String tagPrefix() {
+        int at = Math.max(0,body.getSelectionStart());
+        String before = body.getText().subSequence(lineStart(body.getText(),at),at).toString();
+        Matcher m = HASHTAG.matcher(before);
+        return m.find() ? m.group(1) : null;
+    }
+    void applyTag(String tag) {
+        String prefix = tagPrefix();
+        if (prefix != null && body.hasFocus()) {
+            int end = body.getSelectionStart();
+            edit(() -> {
+                body.getText().replace(end-prefix.length(),end,tag+" ");
+                body.setSelection(end-prefix.length()+tag.length()+1);
+            });
+        }
+    }
+
+    private static boolean restrictSelection(Menu menu) {
+        boolean changed=false;
+        for (int i=menu.size()-1;i>=0;i--) {
+            MenuItem item=menu.getItem(i);
+            if (isOutboundEdit(item.getItemId()) ||
+                (item.getIntent()!=null && android.content.Intent.ACTION_PROCESS_TEXT.equals(item.getIntent().getAction()))) {
+                menu.removeItem(item.getItemId());
+                changed=true;
+            }
+        }
+        return changed;
+    }
+
+    private static boolean isOutboundEdit(int id) {
+        return id==android.R.id.copy || id==android.R.id.cut || id==android.R.id.shareText;
+    }
+
+    private class EditorInput extends EditText {
+        EditorInput(Context context) { super(context); }
+        @Override public boolean onTextContextMenuItem(int id) {
+            if (note.protectedNote() && isOutboundEdit(id)) return true;
+            return super.onTextContextMenuItem(id);
+        }
+        @Override public boolean onDragEvent(DragEvent event) {
+            if (note.protectedNote()) return false;
+            return super.onDragEvent(event);
+        }
+    }
+
+    private final class BodyEdit extends EditorInput {
+        private int tapped = -1;
+        private RichText.Run link;
+        private float downX, downY;
+        BodyEdit(Context context) { super(context); }
+        @Override protected void onSelectionChanged(int start,int end) {
+            super.onSelectionChanged(start,end);
+            if (body != null && suggestions != null) post(EditorPane.this::refreshSuggestions);
+        }
+        @Override public boolean onTouchEvent(android.view.MotionEvent event) {
+            if (getLayout() == null || body == null) return super.onTouchEvent(event);
+            float x = event.getX(), y = event.getY();
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                tapped=-1; link=null; downX=x; downY=y;
+                int line = getLayout().getLineForVertical((int) (y-getTotalPaddingTop()+getScrollY()));
+                int start = getLayout().getLineStart(line);
+                String text = getText().toString();
+                if (!readOnly && start == lineStart(text,start) && x < d.dp(33) &&
+                    (text.startsWith(RichText.OPEN,start) || text.startsWith(RichText.DONE,start))) {
+                    tapped = start;
+                    return true;
+                }
+                int offset = getOffsetForPosition(x,y);
+                if (!keyboard && offset >= 0 && x >= getLayout().getLineLeft(line) && x <= getLayout().getLineRight(line)) {
+                    for (RichText.Run run : getText().getSpans(offset,offset,RichText.Run.class)) {
+                        if (run.mark.kind.equals("link") && offset < getText().getSpanEnd(run)) { link = run; return true; }
+                    }
+                }
+            } else if (tapped >= 0 || link != null) {
+                if (event.getActionMasked() == MotionEvent.ACTION_UP && Math.abs(x-downX)+Math.abs(y-downY) < d.dp(18)) {
+                    if (tapped >= 0) {
+                        int at=tapped;
+                        toggleCheck(at);
+                    } else if (link != null) host.openLink(link.mark.value);
+                    tapped=-1; link=null;
+                    return true;
+                }
+                if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) { tapped=-1; link=null; }
+                return true;
+            }
+            return super.onTouchEvent(event);
+        }
+    }
+}
