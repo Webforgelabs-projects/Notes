@@ -286,7 +286,7 @@
     <string name="ui_password_and_biometrics">"Password and biometrics"</string>
     <string name="ui_for_protected_notes_notes_encrypts_titles">"For protected notes, Notes encrypts titles, text, formatting, tags, and attachments. Folder names, status, and dates may remain visible. Notes does not encrypt ordinary notes. Android verifies fingerprints and safeguards the biometric key. Notes does not receive fingerprint samples. Setting up biometrics requires the shared password."</string>
     <string name="ui_android_permissions">"Android permissions"</string>
-    <string name="ui_notes_uses_android_s_biometric_permission">"Notes uses Android’s biometric permission to verify your identity. Its boot permission keeps backup and Trash cleanup schedules in place after a restart. Android lets you choose specific files and folders. Notes requires neither internet permission nor broad access to device storage."</string>
+    <string name="ui_notes_uses_android_s_biometric_permission">"Notes uses Android’s biometric permission to verify your identity. Its boot permission keeps the Trash cleanup schedule in place after a restart. Android lets you choose specific files and folders. Notes requires neither internet permission nor broad access to device storage."</string>
     <string name="ui_backups">"Backups"</string>
     <string name="ui_manual_backup_creates_a_zip_in">"Manual backup creates a ZIP in the location you choose. Automatic backup is off by default. You choose its location and interval. Notes schedules the first copy as soon as you select a folder. The Android folder picker only shows providers that support folder access. A local folder works offline. A compatible cloud provider may transfer data under its own terms. A successful save to the folder does not confirm a cloud upload. Revoking access in Android prevents Notes from using that folder."</string>
     <string name="ui_export_and_restore">"Export and restore"</string>
@@ -297,7 +297,7 @@
     <string name="ui_version_3_agpl_3_0_only">"Version 3 · AGPL-3.0-only. You can use, study, modify, and share the program under the terms of the license. The original text is shown below."</string>
     <string name="ui_couldn_t_open_the_license_text">"Couldn’t open the license text"</string>
     <string name="ui_back_up_to_a_folder_you">"Back up to a folder you choose"</string>
-    <string name="ui_new_and_changed_data_is_saved">"New and changed data is saved to your selected folder. Protected notes remain encrypted. If you use a cloud folder, its storage provider handles uploads."</string>
+    <string name="ui_new_and_changed_data_is_saved">"New and changed data is saved to your selected folder while you use Notes. Protected notes remain encrypted. If you use a cloud folder, its storage provider handles uploads."</string>
     <string name="ui_backup_location">"Backup location"</string>
     <string name="ui_frequency">"Frequency"</string>
     <string name="ui_last_successful_backup">"Last successful backup"</string>
@@ -373,4 +373,12 @@
         <item quantity="one">%d note will move to Trash.</item>
         <item quantity="other">%d notes will move to Trash.</item>
     </plurals>
+    <string name="ui_restore_protected_notes">"Restore protected notes"</string>
+    <string name="ui_restore_protected_backup">"Enter the password used when this backup was created. If Notes has no password on this device, it will use the backup password. You can skip this step and restore only unprotected notes."</string>
+    <string name="ui_restore_protected_current">"Enter the backup password and your current Notes password to restore protected notes. You can skip this step and restore only unprotected notes."</string>
+    <string name="ui_skip_protected">"Skip"</string>
+    <string name="ui_protected_restore_skipped">"Protected notes were skipped."</string>
+    <string name="ui_biometric_enrollment_required">"Set up biometric authentication in Android settings first."</string>
+    <string name="ui_biometric_not_enrolled">"Not set up"</string>
+    <string name="ui_biometric_unavailable">"Biometrics unavailable"</string>
 </resources>

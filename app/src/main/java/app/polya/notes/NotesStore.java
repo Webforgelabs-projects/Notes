@@ -812,6 +812,11 @@ final class NotesStore extends SQLiteOpenHelper {
     }
 
     synchronized int mergeBackup(InputStream source,char[] backupPassword,char[] currentPassword,NotesArchive.Progress progress) throws Exception {
+        return mergeBackup(source,backupPassword,currentPassword,false,progress);
+    }
+
+    synchronized int mergeBackup(InputStream source,char[] backupPassword,char[] currentPassword,
+                                 boolean skipProtected,NotesArchive.Progress progress) throws Exception {
         File staging=new File(files.getParentFile(),"restore-"+UUID.randomUUID());
         if (!staging.mkdir()) throw new IOException("Cannot stage restore");
         List<File> committed=new ArrayList<>();
@@ -823,24 +828,32 @@ final class NotesStore extends SQLiteOpenHelper {
             try (FileOutputStream out=new FileOutputStream(archive)) { transfer(source,out,BACKUP_LIMIT); }
             unpackBackup(archive,staging,manifestFile,progress);
             if (!archive.delete()) throw new IOException("Could not remove staged archive");
-            JSONObject header=readManifestHeader(manifestFile,progress);
+            JSONObject header=readManifestHeader(manifestFile,staging,progress);
+            JSONArray incomingFolders=header.getJSONArray("folders"), incomingTags=header.getJSONArray("tags");
             int version=header.getInt("version");
             if (version!=1 && version!=2) throw new IOException("Unsupported backup");
-            JSONObject incoming=version==2 ? header.getJSONObject("vault") : null;
-            JSONObject currentVault=incoming==null ? null : portablePassword();
+            boolean containsProtected=header.getBoolean("containsProtected");
+            if (containsProtected && version!=2) throw new IOException("Missing backup password wrapper");
+            JSONObject incoming=containsProtected ? header.getJSONObject("vault") : null;
+            JSONObject currentVault=incoming!=null && !skipProtected ? portablePassword() : null;
             boolean rekey=false;
             if (incoming!=null) {
                 Vault.validate(incoming);
-                boolean checkCurrent=currentVault!=null && !incoming.getString("key").equals(currentVault.getString("key"));
-                if (backupPassword==null || (checkCurrent && currentPassword==null))
-                    throw new BackupPasswordRequired(checkCurrent);
-                incomingKey=Vault.passwordOpen(backupPassword,incoming);
-                if (checkCurrent) {
-                    localKey=Vault.passwordOpen(currentPassword,currentVault);
-                    rekey=!java.security.MessageDigest.isEqual(incomingKey,localKey);
+                if (!skipProtected) {
+                    if (backupPassword==null) throw new BackupPasswordRequired(false,false);
+                    try { incomingKey=Vault.passwordOpen(backupPassword,incoming); }
+                    catch (Vault.WrongPassword wrong) { throw new BackupPasswordRequired(false,true); }
+                    if (currentVault!=null && !incoming.getString("key").equals(currentVault.getString("key"))) {
+                        try {
+                            localKey=Vault.passwordOpen(currentPassword==null ? backupPassword : currentPassword,currentVault);
+                        } catch (Vault.WrongPassword wrong) {
+                            throw new BackupPasswordRequired(true,currentPassword!=null);
+                        }
+                        rekey=!java.security.MessageDigest.isEqual(incomingKey,localKey);
+                    }
                 }
             }
-            String adopt=incoming!=null && currentVault==null ? Vault.protectOnDevice(incoming) : null;
+            String adopt=incomingKey!=null && currentVault==null ? Vault.protectOnDevice(incoming) : null;
             Map<String,String> idMap=new HashMap<>();
             Set<String> imported=new HashSet<>();
             int restored=0;
@@ -867,12 +880,13 @@ final class NotesStore extends SQLiteOpenHelper {
                         for (String id:n.encryptedFiles)
                             if (!new File(staging,"sealed-"+id).isFile()) throw new IOException("Incomplete encrypted backup");
                     }
+                    if (n.locked() && skipProtected) continue;
                     if (alreadyRestored(db,sourceDigest)) continue;
                     Note current=readNote(db,n.id);
                     if (current!=null && n.state==TRASH && n.trashedAt==0) n.trashedAt=current.trashedAt;
                     boolean duplicate=current!=null && current.json().toString().equals(n.json().toString()) && !rekey;
                     if (n.locked()) {
-                        Note plain=incomingKey==null ? null : openNote(n,incomingKey);
+                        Note plain=openNote(n,incomingKey);
                         for (int a=0;a<n.encryptedFiles.size();a++) {
                             String id=n.encryptedFiles.get(a);
                             File staged=new File(staging,"sealed-"+id);
@@ -935,7 +949,6 @@ final class NotesStore extends SQLiteOpenHelper {
                 }
                 manifest.endArray();
                 TreeSet<String> folders=names("folders"), tags=names("tags");
-                JSONArray incomingFolders=header.getJSONArray("folders"), incomingTags=header.getJSONArray("tags");
                 for (int i=0;i<incomingFolders.length();i++) folders.add(incomingFolders.getString(i));
                 for (int i=0;i<incomingTags.length();i++) tags.add(incomingTags.getString(i));
                 if (adopt!=null) optionSave(VAULT,adopt);
@@ -1034,7 +1047,7 @@ final class NotesStore extends SQLiteOpenHelper {
         }
     }
 
-    private static JSONObject readManifestHeader(File file,NotesArchive.Progress progress) throws Exception {
+    private static JSONObject readManifestHeader(File file,File staging,NotesArchive.Progress progress) throws Exception {
         JSONObject header=new JSONObject();
         Set<String> fields=new HashSet<>();
         try (ManifestInput input=new ManifestInput(file);
@@ -1047,15 +1060,23 @@ final class NotesStore extends SQLiteOpenHelper {
                 if (name.equals("notes")) {
                     reader.beginArray();
                     long count=0;
+                    boolean containsProtected=false;
+                    Set<String> ids=new HashSet<>();
                     while (reader.hasNext()) {
                         input.resetBudget();
                         progress.check();
-                        if (reader.peek()!=android.util.JsonToken.BEGIN_OBJECT) throw new IOException("Invalid note");
-                        reader.skipValue();
+                        Note note=Note.parse(readObject(reader,0));
+                        if (!ids.add(note.id)) throw new IOException("Duplicate note");
+                        for (Attachment attachment:note.attachments)
+                            if (!new File(staging,attachment.id).isFile()) throw new IOException("Incomplete backup");
+                        for (String id:note.encryptedFiles)
+                            if (!new File(staging,"sealed-"+id).isFile()) throw new IOException("Incomplete encrypted backup");
+                        containsProtected|=note.locked();
                         count++;
                     }
                     reader.endArray();
                     header.put("rowsCount",count);
+                    header.put("containsProtected",containsProtected);
                 } else if (Arrays.asList("version","vault","folders","tags","settings","folderIds").contains(name)) {
                     header.put(name,readValue(reader,0));
                 } else reader.skipValue();
@@ -1118,7 +1139,10 @@ final class NotesStore extends SQLiteOpenHelper {
     }
 
     static final class BackupPasswordRequired extends IOException {
-        final boolean current;
-        BackupPasswordRequired(boolean current) { this.current=current; }
+        final boolean current, incorrect;
+        BackupPasswordRequired(boolean current,boolean incorrect) {
+            this.current=current;
+            this.incorrect=incorrect;
+        }
     }
 }

@@ -33,7 +33,7 @@ Download the signed APK from the [official website](https://notes-webforgelabs.n
 
 ## Privacy
 
-Notes stores your library on your device and works offline without an account, ads, subscriptions, analytics, or telemetry. Password protection encrypts the notes you lock. You choose where to export files and where backups go. Automatic backup is optional and starts after you choose a folder. Compatible Android document providers can handle their own uploads. Notes has no cloud service and does not request internet permission.
+Notes stores your library on your device and works offline without an account, ads, subscriptions, analytics, or telemetry. Password protection encrypts the notes you lock. You choose where to export files and where backups go. Automatic backup is optional and checks for due backups while you use Notes after you choose a folder. Compatible Android document providers can handle their own uploads. Notes has no cloud service and does not request internet permission.
 
 ## Building from source
 
@@ -47,7 +47,7 @@ cd Notes
 
 The unsigned release APK is at `app/build/outputs/apk/release/app-release-unsigned.apk`. For a build you can install on a clean device, run `./gradlew :app:assembleDebug` and use `app/build/outputs/apk/debug/app-debug.apk`. On Windows, use `gradlew.bat`.
 
-To sign a release with your own key, run `./build-apk.sh [output.apk]` with `POLYA_KEYSTORE`, `POLYA_KEY_ALIAS`, and `POLYA_KEY_PASS_FILE` set locally. Android requires the same signing certificate to update an existing installation. See [F-Droid packaging notes](FDROID.md) for distribution metadata.
+To sign a release with your own key, run `./build-apk.sh [output.apk]` with `POLYA_KEYSTORE`, `POLYA_KEY_ALIAS`, and `POLYA_KEY_PASS_FILE` set locally. Android requires the same signing certificate to update an existing installation.
 
 ## Support
 

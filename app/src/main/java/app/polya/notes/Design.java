@@ -53,8 +53,12 @@ final class Design {
     }
 
     Drawable noteCard(int radius,boolean selected) {
+        return noteCard(radius,selected,false);
+    }
+
+    Drawable noteCard(int radius,boolean selected,boolean galleryNote) {
         return new RippleDrawable(ColorStateList.valueOf(dark ? 0x26ffffff : 0x13000000),
-            new NoteMaterial(dark,selected,dp(radius),Math.max(1,dp(.7f))),shape(Color.WHITE,radius,0));
+            new NoteMaterial(dark,selected,dp(radius),Math.max(1,dp(.7f)),galleryNote),shape(Color.WHITE,radius,0));
     }
 
     Glyph settingIcon(String symbol,int color) {

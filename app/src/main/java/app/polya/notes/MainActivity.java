@@ -249,17 +249,23 @@ public final class MainActivity extends FragmentActivity {
     @Override protected void onResume() {
         super.onResume();
         paused=false;
-        BackupJob.observe(() -> { if (screen.equals("backup")) showHome(false); });
         retryProtectedWrites();
-        BackupJob.schedule(this,false);
+        BackupJob.resume(this,this::prepareAutomaticBackup,() -> { if (screen.equals("backup")) showHome(false); });
         protectRecents();
         if (editorKey==null && host!=null) host.postOnAnimation(() -> host.postOnAnimation(() -> {
             if (!paused && editorKey==null && !applyingProtection) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }));
     }
+    private boolean prepareAutomaticBackup() {
+        if (busy || paused || biometricPrompt!=null || privacyDialogs.stream().anyMatch(Dialog::isShowing)) return false;
+        if (editor!=null) editor.flush();
+        retryProtectedWrites();
+        return pendingWrites.isEmpty();
+    }
+
     @Override protected void onPause() {
         paused=true;
-        BackupJob.observe(null);
+        BackupJob.pause(this);
         privacyEpoch++;
         cancelBiometric();
         for (Dialog dialog:new ArrayList<>(privacyDialogs)) if (dialog.isShowing()) dialog.dismiss();
@@ -863,6 +869,7 @@ public final class MainActivity extends FragmentActivity {
         list=new ListView(this);
         list.setDivider(null); list.setDividerHeight(0); list.setCacheColorHint(Color.TRANSPARENT);
         list.setVerticalScrollBarEnabled(false); list.setClipToPadding(false);
+        if (!d.dark && gallery && tab.equals("notes")) list.setClipChildren(false);
         list.setSelector(android.R.color.transparent);
         int side=contentMargin()-dp(6);
         list.setPadding(side,0,side,dockHeight()+dp(25));
@@ -1069,6 +1076,7 @@ public final class MainActivity extends FragmentActivity {
             super(MainActivity.this);
             setOrientation(VERTICAL);
             setPadding(dp(1),dp(2),dp(1),dp(8));
+            if (!d.dark) { setClipChildren(false); setClipToPadding(false); }
             paper=new FrameLayout(MainActivity.this) {
                 @Override protected void onMeasure(int width, int height) {
                     int side=View.MeasureSpec.getSize(width);
@@ -1076,6 +1084,7 @@ public final class MainActivity extends FragmentActivity {
                 }
             };
             paper.setClipToOutline(true);
+            if (!d.dark) paper.setElevation(dp(2));
             excerpt=d.label("",12,d.text,Design.SANS);
             excerpt.setGravity(Gravity.TOP);
             excerpt.setPadding(dp(12),dp(12),dp(12),dp(14));
@@ -1146,7 +1155,7 @@ public final class MainActivity extends FragmentActivity {
             if (bound==null) return;
             boolean marked=selected.contains(bound.id);
             setSelected(marked);
-            paper.setBackground(bound.protectedNote() ? d.shape(marked ? d.selection : d.inset,18,d.line) : d.noteCard(18,marked));
+            paper.setBackground(bound.protectedNote() ? d.shape(marked ? d.selection : d.inset,18,d.line) : d.noteCard(18,marked,true));
             selection.setVisibility(selecting ? VISIBLE : GONE);
             selection.setSelected(marked);
             selection.invalidate();
@@ -1169,10 +1178,13 @@ public final class MainActivity extends FragmentActivity {
             row=tiled ? d.column() : d.row();
             android.graphics.drawable.StateListDrawable surface=new android.graphics.drawable.StateListDrawable();
             int radius=tiled ? 18 : 12;
-            surface.addState(new int[]{android.R.attr.state_selected},tiled ? d.noteCard(radius,true) : d.touch(d.inset,12));
-            surface.addState(new int[0],tiled ? d.noteCard(radius,false) : d.touch(Color.TRANSPARENT,12));
+            surface.addState(new int[]{android.R.attr.state_selected},tiled ? d.noteCard(radius,true,true) : d.touch(d.inset,12));
+            surface.addState(new int[0],tiled ? d.noteCard(radius,false,true) : d.touch(Color.TRANSPARENT,12));
             row.setBackground(surface);
-            if (tiled) row.setElevation(dp(d.dark ? 3 : 2));
+            if (tiled) {
+                row.setElevation(dp(d.dark ? 3 : 2));
+                if (!d.dark) setClipChildren(false);
+            }
             row.setMinimumHeight(dp(tiled ? 132 : 91));
             row.setPadding(dp(tiled ? 15 : 13),dp(13),dp(tiled ? 15 : 10),dp(13));
             LinearLayout content=d.column();
@@ -1682,7 +1694,12 @@ public final class MainActivity extends FragmentActivity {
                 }));
             return;
         }
-        if (BiometricVault.availability(this)!=BiometricManager.BIOMETRIC_SUCCESS) return;
+        int availability=BiometricVault.availability(this);
+        if (availability!=BiometricManager.BIOMETRIC_SUCCESS) {
+            message(t(availability==BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED
+                ? R.string.ui_biometric_enrollment_required : R.string.ui_biometric_unavailable));
+            return;
+        }
         final int epoch=privacyEpoch;
         passwordDialog(t(R.string.ui_turn_on_biometrics),t(R.string.ui_confirm_your_shared_notes_password),t(R.string.ui_continue),
             new String[]{t(R.string.ui_password)},-1,fields -> passwordWork(t(R.string.ui_checking_password),fields,
@@ -1852,6 +1869,11 @@ public final class MainActivity extends FragmentActivity {
     }
 
     private void passwordDialog(String title,String detail,String action,String[] labels,int newPassword,Consumer<char[][]> handler) {
+        passwordDialog(title,detail,action,labels,newPassword,handler,null,false);
+    }
+
+    private void passwordDialog(String title,String detail,String action,String[] labels,int newPassword,
+                                Consumer<char[][]> handler,Runnable skip,boolean incorrect) {
         if (busy || paused) return;
         Dialog dialog=new Dialog(d.context);
         keepPrivate(dialog);
@@ -1930,7 +1952,10 @@ public final class MainActivity extends FragmentActivity {
         panel.addView(error,lp(-1,-2));
         gap(panel,10);
         LinearLayout actions=d.row();
-        TextView cancel=d.action(t(R.string.ui_cancel),dialog::dismiss);
+        TextView cancel=d.action(t(skip==null ? R.string.ui_cancel : R.string.ui_skip_protected),() -> {
+            dialog.dismiss();
+            if (skip!=null) skip.run();
+        });
         TextView apply=d.action(action,() -> {});
         apply.setTextColor(d.onAccent);
         apply.setBackground(d.touch(d.accent,13));
@@ -1938,6 +1963,7 @@ public final class MainActivity extends FragmentActivity {
         actions.addView(apply,new LinearLayout.LayoutParams(0,-2,1.55f));
         panel.addView(actions,lp(-1,-2));
         PasswordForm form=new PasswordForm(dialog,error,apply,inputs,toggles,action);
+        if (incorrect) form.issue(t(R.string.ui_incorrect_password));
         Runnable submit=() -> {
             if (busy || form.checking || !dialog.isShowing()) return;
             char[][] values=new char[inputs.length][];
@@ -2030,6 +2056,10 @@ public final class MainActivity extends FragmentActivity {
     }
 
     private void restoreLibrary(Uri uri,char[] backupPassword,char[] currentPassword,boolean automatic) {
+        restoreLibrary(uri,backupPassword,currentPassword,automatic,false);
+    }
+
+    private void restoreLibrary(Uri uri,char[] backupPassword,char[] currentPassword,boolean automatic,boolean skipProtected) {
         if (busy) { Vault.forget(backupPassword); Vault.forget(currentPassword); return; }
         archiveOperation(t(R.string.ui_restoring_notes),progress -> {
             File bridge=null;
@@ -2043,7 +2073,7 @@ public final class MainActivity extends FragmentActivity {
                 try (InputStream source=automatic ? new FileInputStream(bridge) : getContentResolver().openInputStream(uri)) {
                     if (source==null) throw new IOException("Unavailable backup");
                     progress.additions=new ArrayList<>();
-                    store.mergeBackup(progress.input(source),backupPassword,currentPassword,progress);
+                    store.mergeBackup(progress.input(source),backupPassword,currentPassword,skipProtected,progress);
                     return progress.additions;
                 }
             } finally {
@@ -2058,18 +2088,22 @@ public final class MainActivity extends FragmentActivity {
             tags=store.names("tags");
             readPreferences();
             applyDesign(); shell(); protectRecents(); showHome(false);
-            message(t(R.string.ui_added)+noteCount(additions.size()));
+            String summary=t(R.string.ui_added)+noteCount(additions.size());
+            if (skipProtected) summary+=". "+t(R.string.ui_protected_restore_skipped);
+            message(summary);
             IO.execute(() -> TrashCleanup.prune(getApplicationContext()));
         },error -> {
             if (error instanceof java.util.concurrent.CancellationException) message(t(R.string.ui_restore_canceled));
             else if (error instanceof NotesStore.BackupPasswordRequired) {
-                boolean current=((NotesStore.BackupPasswordRequired)error).current;
-                passwordDialog(t(R.string.ui_protected_backup),
-                    current ? t(R.string.ui_enter_the_backup_password_and_your)
-                        : t(R.string.ui_enter_the_password_in_use_when), t(R.string.ui_restore),
-                    current ? new String[]{t(R.string.ui_backup_password),t(R.string.ui_current_password)} : new String[]{t(R.string.ui_backup_password)},-1,
-                    fields -> restoreLibrary(uri,fields[0],current ? fields[1] : null,automatic));
-            } else if (error instanceof Vault.WrongPassword) message(t(R.string.ui_incorrect_password_choose_the_backup_and));
+                NotesStore.BackupPasswordRequired request=(NotesStore.BackupPasswordRequired)error;
+                passwordDialog(t(R.string.ui_restore_protected_notes),
+                    t(request.current ? R.string.ui_restore_protected_current : R.string.ui_restore_protected_backup),
+                    t(R.string.ui_restore),
+                    request.current ? new String[]{t(R.string.ui_backup_password),t(R.string.ui_current_password)}
+                        : new String[]{t(R.string.ui_backup_password)},-1,
+                    fields -> restoreLibrary(uri,fields[0],request.current ? fields[1] : null,automatic),
+                    () -> restoreLibrary(uri,null,null,automatic,true),request.incorrect);
+            }
             else if (error instanceof AutomaticBackup.DestinationConflict)
                 message(t(R.string.ui_select_the_specific_notes_backup_folder));
             else failure(t(R.string.ui_couldn_t_restore_data_from_this),error);
@@ -2448,8 +2482,14 @@ public final class MainActivity extends FragmentActivity {
         LinearLayout security=settingGroup(content,t(R.string.ui_security));
         setting(security,"lock",0xff9099ae,store.hasPassword() ? t(R.string.ui_change_password) : t(R.string.ui_set_password),
             store.hasPassword() ? t(R.string.ui_note_protection_2) : "",this::settingsPassword);
-        if (biometricEnabled() || (store.hasPassword() && BiometricVault.availability(this)==BiometricManager.BIOMETRIC_SUCCESS))
-            setting(security,"fingerprint",0xff9099ae,t(R.string.ui_biometrics),biometricEnabled() ? t(R.string.ui_on) : t(R.string.ui_off),this::settingsBiometric);
+        int available=store.hasPassword() ? BiometricVault.availability(this) : BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE;
+        if (biometricEnabled() || available==BiometricManager.BIOMETRIC_SUCCESS
+            || available==BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
+            int status=available==BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ? R.string.ui_biometric_not_enrolled
+                : available!=BiometricManager.BIOMETRIC_SUCCESS ? R.string.ui_biometric_unavailable
+                : biometricEnabled() ? R.string.ui_on : R.string.ui_off;
+            setting(security,"fingerprint",0xff9099ae,t(R.string.ui_biometrics),t(status),this::settingsBiometric);
+        }
         LinearLayout data=settingGroup(content,t(R.string.ui_data));
         setting(data,"share",0xff7397d0,t(R.string.ui_export_all_notes),"",() -> confirm(t(R.string.ui_export_notes),
             t(R.string.ui_the_zip_includes_markdown_and_attachments),
@@ -2679,7 +2719,7 @@ public final class MainActivity extends FragmentActivity {
         if (status.equals("current") && checked>0)
             policySection(page,t(R.string.ui_backup_current),fullDate(checked));
         if (status.equals("permission")) policySection(page,t(R.string.ui_folder_access_lost),t(R.string.ui_choose_the_backup_folder_again));
-        else if (status.equals("unavailable") || status.equals("schedule"))
+        else if (status.equals("unavailable"))
             policySection(page,t(R.string.ui_backup_postponed),t(R.string.ui_check_that_the_folder_is_available));
         else if (status.equals("conflict")) policySection(page,t(R.string.ui_choose_another_folder),t(R.string.ui_a_backup_from_another_device_was));
         if (BackupJob.active()) {
@@ -2770,6 +2810,11 @@ public final class MainActivity extends FragmentActivity {
         group.setBackground(d.surface(18,false));
         group.setElevation(dp(d.dark ? 2 : 1));
         group.setClipToOutline(true);
+        if (!d.dark) {
+            content.setClipChildren(false);
+            content.setClipToPadding(false);
+            if (content.getParent() instanceof ViewGroup) ((ViewGroup)content.getParent()).setClipChildren(false);
+        }
         content.addView(group,lp(-1,-2));
         return group;
     }
