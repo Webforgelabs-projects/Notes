@@ -295,7 +295,7 @@
     <string name="ui_version_3_agpl_3_0_only">"Версия 3 · AGPL-3.0-only. Лицензия позволяет использовать, изучать, изменять и распространять программу с соблюдением её условий. Ниже приведён оригинальный текст."</string>
     <string name="ui_couldn_t_open_the_license_text">"Не удалось открыть текст лицензии"</string>
     <string name="ui_back_up_to_a_folder_you">"Резервная копия в выбранной папке"</string>
-    <string name="ui_new_and_changed_data_is_saved">"Новые и изменённые данные сохраняются в выбранной папке, пока вы пользуетесь Notes. Защищённые заметки остаются зашифрованными. Облачную загрузку, если она нужна, выполняет провайдер папки."</string>
+    <string name="ui_new_and_changed_data_is_saved">"Автокопирование работает, пока вы пользуетесь Notes. Пропущенная копия создаётся при следующем открытии приложения. Защищённые заметки остаются зашифрованными. Облачную загрузку, если она нужна, выполняет провайдер папки."</string>
     <string name="ui_backup_location">"Место хранения"</string>
     <string name="ui_frequency">"Периодичность"</string>
     <string name="ui_last_successful_backup">"Последняя успешная копия"</string>
@@ -385,4 +385,16 @@
     <string name="ui_biometric_enrollment_required">"Сначала настройте биометрию в настройках Android."</string>
     <string name="ui_biometric_not_enrolled">"Не настроена"</string>
     <string name="ui_biometric_unavailable">"Биометрия недоступна"</string>
+    <string name="ui_interface_motion">"Анимации"</string>
+    <string name="ui_backup_every_launch">"При каждом открытии"</string>
+    <string name="ui_backup_twice_daily">"Каждые 12 часов"</string>
+    <string name="ui_find_previous">"Предыдущее совпадение"</string>
+    <string name="ui_find_next">"Следующее совпадение"</string>
+    <string name="ui_close_find">"Закрыть подсветку поиска"</string>
+    <string name="ui_find_count">"%1$d из %2$d"</string>
+    <string name="ui_find_empty">"В заметке нет совпадений"</string>
+    <string name="ui_share_note">"Поделиться"</string>
+    <string name="ui_share_unencrypted">"Поделиться текстом без шифрования?"</string>
+    <string name="ui_share_private_detail">"Выбранное приложение получит копию текста заметки без шифрования."</string>
+    <string name="ui_no_share_app">"Нет приложения для отправки заметки"</string>
 </resources>

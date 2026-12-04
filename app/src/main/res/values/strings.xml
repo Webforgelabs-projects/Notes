@@ -297,7 +297,7 @@
     <string name="ui_version_3_agpl_3_0_only">"Version 3 · AGPL-3.0-only. You can use, study, modify, and share the program under the terms of the license. The original text is shown below."</string>
     <string name="ui_couldn_t_open_the_license_text">"Couldn’t open the license text"</string>
     <string name="ui_back_up_to_a_folder_you">"Back up to a folder you choose"</string>
-    <string name="ui_new_and_changed_data_is_saved">"New and changed data is saved to your selected folder while you use Notes. Protected notes remain encrypted. If you use a cloud folder, its storage provider handles uploads."</string>
+    <string name="ui_new_and_changed_data_is_saved">"Automatic backups run while you use Notes. If a backup is due while Notes is closed, it runs the next time you open the app. Protected notes remain encrypted. If you use a cloud folder, its storage provider handles uploads."</string>
     <string name="ui_backup_location">"Backup location"</string>
     <string name="ui_frequency">"Frequency"</string>
     <string name="ui_last_successful_backup">"Last successful backup"</string>
@@ -381,4 +381,16 @@
     <string name="ui_biometric_enrollment_required">"Set up biometric authentication in Android settings first."</string>
     <string name="ui_biometric_not_enrolled">"Not set up"</string>
     <string name="ui_biometric_unavailable">"Biometrics unavailable"</string>
+    <string name="ui_interface_motion">"Animations"</string>
+    <string name="ui_backup_every_launch">"On every launch"</string>
+    <string name="ui_backup_twice_daily">"Every 12 hours"</string>
+    <string name="ui_find_previous">"Previous match"</string>
+    <string name="ui_find_next">"Next match"</string>
+    <string name="ui_close_find">"Close search highlights"</string>
+    <string name="ui_find_count">"%1$d of %2$d"</string>
+    <string name="ui_find_empty">"No matches in note"</string>
+    <string name="ui_share_note">"Share"</string>
+    <string name="ui_share_unencrypted">"Share unencrypted text?"</string>
+    <string name="ui_share_private_detail">"The selected app will receive a readable copy of the note text."</string>
+    <string name="ui_no_share_app">"No app can share this note"</string>
 </resources>

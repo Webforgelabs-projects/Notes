@@ -8,6 +8,7 @@ import android.graphics.*;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.*;
+import android.text.style.BackgroundColorSpan;
 import android.text.style.CharacterStyle;
 import android.text.style.UpdateAppearance;
 import android.view.*;
@@ -31,6 +32,13 @@ final class EditorPane extends LinearLayout {
     final ScrollView scroll;
     private final LinearLayout assets, tagLine, formatting, suggestions;
     private final TextView date;
+    private LinearLayout findPanel;
+    private TextView findCount;
+    private View findPrevious, findNext;
+    private Pattern findPattern;
+    private int activeHit;
+    private final ArrayList<SearchHit> hits=new ArrayList<>();
+    private final Runnable refreshFind=this::refreshFind;
     private GlassBackdrop toolbarBackdrop;
     private final LinearLayout editorControls;
     private Design.Glyph textTool, checkTool, listTool;
@@ -52,7 +60,14 @@ final class EditorPane extends LinearLayout {
         }
     }
 
-    EditorPane(MainActivity activity, NotesStore.Note note) {
+    private static final class SearchHit {
+        final EditText field;
+        final int start, end;
+        BackgroundColorSpan span;
+        SearchHit(EditText field,int start,int end) { this.field=field; this.start=start; this.end=end; }
+    }
+
+    EditorPane(MainActivity activity, NotesStore.Note note,String find) {
         super(activity);
         host = activity; this.note = note; d = activity.d; readOnly = note.state == NotesStore.TRASH;
         setOrientation(VERTICAL);
@@ -69,6 +84,7 @@ final class EditorPane extends LinearLayout {
         header.addView(d.button("more", t(R.string.ui_note_actions), d.text, () -> { flush(); host.noteActions(note); }));
         addView(header, new LayoutParams(-1, -2));
         addView(d.rule());
+        if (!find.trim().isEmpty()) buildFindPanel(find.trim());
 
         scroll = new ScrollView(host);
         scroll.setFillViewport(true);
@@ -190,6 +206,112 @@ final class EditorPane extends LinearLayout {
             }
         }
         requestFocus();
+        if (findPattern!=null) {
+            refreshFind();
+            ViewTreeObserver observer=scroll.getViewTreeObserver();
+            observer.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override public boolean onPreDraw() {
+                    ViewTreeObserver target=observer.isAlive() ? observer : scroll.getViewTreeObserver();
+                    target.removeOnPreDrawListener(this);
+                    if (findPattern!=null && !hits.isEmpty()) scrollToHit(false);
+                    return true;
+                }
+            });
+        }
+    }
+
+    static Pattern findPattern(String query) {
+        return Pattern.compile(Pattern.quote(query),Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    }
+
+    private void buildFindPanel(String find) {
+        findPattern=findPattern(find);
+        findPanel=d.row();
+        findPanel.setPadding(d.dp(16),0,d.dp(10),0);
+        findPanel.setBackground(d.surface(0,false));
+        findCount=d.label("",13,d.muted,Design.MEDIUM);
+        findCount.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        findPanel.addView(findCount,new LayoutParams(0,-2,1f));
+        findPrevious=d.button("down",t(R.string.ui_find_previous),d.text,() -> moveHit(-1));
+        findPrevious.setRotation(180);
+        findNext=d.button("down",t(R.string.ui_find_next),d.text,() -> moveHit(1));
+        findPanel.addView(findPrevious,new LayoutParams(d.dp(48),d.dp(44)));
+        findPanel.addView(findNext,new LayoutParams(d.dp(48),d.dp(44)));
+        findPanel.addView(d.button("close",t(R.string.ui_close_find),d.text,this::closeFind),
+            new LayoutParams(d.dp(48),d.dp(44)));
+        addView(findPanel,new LayoutParams(-1,-2));
+    }
+
+    private void clearHits() {
+        for (SearchHit hit:hits) hit.field.getText().removeSpan(hit.span);
+        hits.clear();
+    }
+
+    private void closeFind() {
+        findPattern=null;
+        handler.removeCallbacks(refreshFind);
+        clearHits();
+        removeView(findPanel);
+        findPanel=null;
+    }
+
+    private void refreshFind() {
+        if (findPattern==null) return;
+        clearHits();
+        for (EditText field:new EditText[]{title,body}) {
+            Matcher matcher=findPattern.matcher(field.getText());
+            while (matcher.find()) hits.add(new SearchHit(field,matcher.start(),matcher.end()));
+        }
+        activeHit=Math.max(0,Math.min(activeHit,hits.size()-1));
+        for (int i=0;i<hits.size();i++) paintHit(i);
+        updateFindCount();
+    }
+
+    private void paintHit(int index) {
+        SearchHit hit=hits.get(index);
+        Editable text=hit.field.getText();
+        if (hit.span!=null) text.removeSpan(hit.span);
+        hit.span=new BackgroundColorSpan(index==activeHit ? (d.dark ? 0xff555e69 : 0xffb9c5d4) : d.highlight);
+        text.setSpan(hit.span,hit.start,hit.end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    private void updateFindCount() {
+        findCount.setText(hits.isEmpty() ? t(R.string.ui_find_empty) : t(R.string.ui_find_count,activeHit+1,hits.size()));
+        findPrevious.setEnabled(hits.size()>1);
+        findNext.setEnabled(hits.size()>1);
+        findPrevious.setAlpha(hits.size()>1 ? 1f : .45f);
+        findNext.setAlpha(hits.size()>1 ? 1f : .45f);
+    }
+
+    private void moveHit(int offset) {
+        if (handler.hasCallbacks(refreshFind)) {
+            handler.removeCallbacks(refreshFind);
+            refreshFind();
+        }
+        if (hits.size()<=1) return;
+        int previous=activeHit;
+        activeHit=Math.floorMod(activeHit+offset,hits.size());
+        paintHit(previous);
+        paintHit(activeHit);
+        updateFindCount();
+        scrollToHit(true);
+    }
+
+    private void scrollToHit(boolean animate) {
+        SearchHit hit=hits.get(activeHit);
+        Layout layout=hit.field.getLayout();
+        if (layout==null) return;
+        Rect point=new Rect(0,hit.field.getTotalPaddingTop()+layout.getLineTop(layout.getLineForOffset(hit.start)),
+            1,hit.field.getTotalPaddingTop()+layout.getLineTop(layout.getLineForOffset(hit.start))+1);
+        scroll.offsetDescendantRectToMyCoords(hit.field,point);
+        int y=Math.max(0,point.top-scroll.getHeight()/4);
+        if (animate && d.animate()) scroll.smoothScrollTo(0,y);
+        else scroll.scrollTo(0,y);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        handler.removeCallbacks(refreshFind);
+        super.onDetachedFromWindow();
     }
 
     void discardPrivate() {
@@ -459,6 +581,10 @@ final class EditorPane extends LinearLayout {
         queueSave();
     }
     private void queueSave() {
+        if (findPattern!=null) {
+            handler.removeCallbacks(refreshFind);
+            handler.post(refreshFind);
+        }
         refreshGlass();
         refreshTools();
         if (!handler.hasCallbacks(save)) handler.postDelayed(save,92);
@@ -644,7 +770,7 @@ final class EditorPane extends LinearLayout {
 
     private void toggleCheck(int at) {
         edit(() -> body.getText().replace(at,at+1,body.getText().charAt(at)=='☑' ? "☐" : "☑"));
-        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        if (!d.animate()) return;
         Editable text=body.getText();
         CheckFeedback feedback=new CheckFeedback();
         feedback.color=d.muted;
@@ -688,7 +814,7 @@ final class EditorPane extends LinearLayout {
         suggestions.removeAllViews();
         if (prefix == null) { suggestions.setVisibility(GONE); return; }
         suggestions.setVisibility(VISIBLE);
-        if (!wasVisible) Design.enter(suggestions,d.dp(5));
+        if (!wasVisible) d.enter(suggestions,d.dp(5));
         List<String> existing = host.tagSuggestions(prefix);
         if (!existing.isEmpty()) {
             String tag = existing.get(0);

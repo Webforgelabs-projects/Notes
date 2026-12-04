@@ -15,6 +15,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 final class BackupJob {
+    static final int EVERY_LAUNCH=0, TWELVE_HOURS=-12;
+    private static boolean launchCheck;
     private static final int JOB=302, LEGACY_RETRY=303;
     private static final long FIRST_RETRY=TimeUnit.MINUTES.toMillis(15), MAX_RETRY=TimeUnit.HOURS.toMillis(2);
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
@@ -33,10 +35,22 @@ final class BackupJob {
 
     static boolean enabled(Context context) { return prefs(context).getBoolean("enabled",false); }
     static String destination(Context context) { return prefs(context).getString("tree",""); }
-    static int days(Context context) { return prefs(context).getInt("days",1); }
+    static int days(Context context) { return normalizeDays(prefs(context).getInt("days",1)); }
+
+    static int normalizeDays(int days) {
+        switch (days) {
+            case EVERY_LAUNCH: case TWELVE_HOURS: case 1: case 3: case 7: return days;
+            case 5: return 3;
+            default: return 1;
+        }
+    }
     static boolean active() { return active!=null; }
     static void resume(MainActivity activity,BooleanSupplier beforeSnapshot,Runnable observer) {
         foreground=activity;
+        launchCheck=true;
+        SharedPreferences values=prefs(activity);
+        int saved=values.getInt("days",1);
+        if (normalizeDays(saved)!=saved) values.edit().putInt("days",normalizeDays(saved)).apply();
         prepare=beforeSnapshot;
         listener=observer;
         cancelLegacyJobs(activity);
@@ -76,11 +90,13 @@ final class BackupJob {
             .putString("epoch",UUID.randomUUID().toString()).remove("last").remove("checkedAt")
             .remove("commit").remove("revision").remove("retryAt").remove("failures").remove("requested").remove("status").commit())
             throw new IOException("Could not save backup settings");
+        launchCheck=true;
         schedule(context);
     }
 
     static void interval(Context context,int interval) {
         prefs(context).edit().putInt("days",interval).apply();
+        launchCheck=true;
         schedule(context);
     }
 
@@ -94,13 +110,17 @@ final class BackupJob {
         if (manual) return 0;
         if (retryAt>now && retryAt-now<=MAX_RETRY) return retryAt;
         if (retryAt!=0 || lastCheck<=0 || lastCheck>now) return 0;
-        long next=lastCheck+TimeUnit.DAYS.toMillis(days);
+        int period=normalizeDays(days);
+        if (period==EVERY_LAUNCH) return Long.MAX_VALUE;
+        long next=lastCheck+(period==TWELVE_HOURS ? TimeUnit.HOURS.toMillis(12) : TimeUnit.DAYS.toMillis(period));
         return next>now ? next : 0;
     }
 
     private static long dueAt(SharedPreferences values,long now) {
-        return dueAt(now,values.getLong("checkedAt",values.getLong("last",0)),values.getInt("days",1),
-            values.getLong("retryAt",0),values.getBoolean("requested",false));
+        int interval=normalizeDays(values.getInt("days",1));
+        long retry=values.getLong("retryAt",0);
+        return dueAt(now,values.getLong("checkedAt",values.getLong("last",0)),interval,retry,
+            values.getBoolean("requested",false) || (interval==EVERY_LAUNCH && launchCheck && retry==0));
     }
 
     private static void schedule(Context context) {
@@ -111,6 +131,7 @@ final class BackupJob {
         if (state.equals("permission") || state.equals("conflict")) return;
         long now=System.currentTimeMillis();
         long due=dueAt(values,now);
+        if (due==Long.MAX_VALUE) return;
         scheduled=() -> {
             scheduled=null;
             if (foreground==null) return;
@@ -135,6 +156,7 @@ final class BackupJob {
         String tree=destination(context), owner=values.getString("owner","");
         String epoch=values.getString("epoch","");
         boolean manual=values.getBoolean("requested",false);
+        launchCheck=false;
         Run run=new Run();
         active=run;
         changed();

@@ -18,6 +18,10 @@
   <a href="https://notes-webforgelabs.netlify.app/support">Support the developer</a>
 </p>
 
+<p align="center">
+  <img src="docs/images/banner.png" width="100%" alt="Notes — A lightweight notes app for Android">
+</p>
+
 Notes is a free, open-source app for quick ideas, personal writing, and checklists. Its native interface pairs graphite tones and Liquid Glass with light and dark themes. English and Russian are available in the app.
 
 ## Features

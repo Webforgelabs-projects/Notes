@@ -19,8 +19,12 @@ final class Design {
         new android.view.animation.PathInterpolator(.18f,.73f,.19f,1f);
     final Context context;
     final boolean dark;
+    final boolean motion;
     final int background, paper, panel, text, muted, accent, line, inset, selection, highlight, onAccent, danger;
-    Design(Context base, boolean dark) {
+    Design(Context base, boolean dark) { this(base,dark,true); }
+
+    Design(Context base, boolean dark, boolean motion) {
+        this.motion=motion;
         context = new ContextThemeWrapper(base, dark ? R.style.AppTheme : R.style.LightControls);
         this.dark = dark;
         background = tone("#F5F5F6", "#151516"); paper = tone("#FFFFFF", "#1B1B1D");
@@ -94,11 +98,13 @@ final class Design {
         return sample;
     }
 
-    static void press(View view, float scale) {
-        if (!ValueAnimator.areAnimatorsEnabled()) return;
+    boolean animate() { return motion && ValueAnimator.areAnimatorsEnabled(); }
+
+    void press(View view, float scale) {
+        if (!animate()) return;
         StateListAnimator states = new StateListAnimator();
-        states.addState(new int[]{android.R.attr.state_pressed, android.R.attr.state_enabled}, scale(view, scale, 85));
-        states.addState(new int[0], scale(view, 1f, 175));
+        states.addState(new int[]{android.R.attr.state_pressed, android.R.attr.state_enabled}, scale(view, scale, 100));
+        states.addState(new int[0], scale(view, 1f, 145));
         view.setStateListAnimator(states);
     }
 
@@ -303,11 +309,11 @@ final class Design {
         double t=fraction*9.0;
         return (float)(1.0-Math.exp(-t)*(Math.cos(t*.54)+Math.sin(t*.54)/.54));
     };
-    static void enter(View v,int offset) { enter(v,offset,.986f); }
+    void enter(View v,int offset) { enter(v,offset,.986f); }
 
-    static void enter(View v,int offset,float scale) {
+    void enter(View v,int offset,float scale) {
         v.animate().cancel();
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+        if (!animate()) {
             v.setAlpha(1f); v.setTranslationY(0f); v.setScaleX(1f); v.setScaleY(1f);
             return;
         }

@@ -1,2 +1,2 @@
-<alpha xmlns:android="http://schemas.android.com/apk/res/android" android:duration="115"
+<alpha xmlns:android="http://schemas.android.com/apk/res/android" android:duration="155"
     android:interpolator="@android:interpolator/accelerate_quad" android:fromAlpha="1" android:toAlpha="0"/>

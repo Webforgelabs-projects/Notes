@@ -30,6 +30,9 @@ import java.util.function.BiConsumer;
 public final class MainActivity extends FragmentActivity {
     static final int PICK_FILE=10, PICK_IMAGE=11, SAVE_BACKUP=12, RESTORE_BACKUP=13, EXPORT=14, SAVE_NOTE=15, BACKUP_TREE=16, RESTORE_TREE=17;
 
+    private static final android.view.animation.Interpolator PANEL_ENTER=new android.view.animation.PathInterpolator(.22f,.12f,.26f,1f);
+    private static final android.view.animation.Interpolator PANEL_EXIT=new android.view.animation.PathInterpolator(.28f,.08f,.57f,.82f);
+
     static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final ExecutorService IMAGES = Executors.newFixedThreadPool(2);
     private final android.util.LruCache<String,Bitmap> thumbnails = new android.util.LruCache<String,Bitmap>(16 * 1024 * 1024) {
@@ -48,7 +51,8 @@ public final class MainActivity extends FragmentActivity {
     private ListView list;
     private EditText search;
     private FrameLayout dock;
-    private View departingDock;
+    private View departingDock, departingScreen, departingPanel;
+    private final int[] tabPositions=new int[3], tabOffsets=new int[3];
     private TextView selectionCount, selectionActions;
     private Design.Glyph selectionAll;
     private boolean selecting, enteringSelection;
@@ -59,6 +63,7 @@ public final class MainActivity extends FragmentActivity {
     private LinearLayout resultArea;
     private String tab = "notes", section = "", filter = "", query = "", screen = "";
     private String theme, sort;
+    private boolean motion;
     private boolean gallery, vibrate, systemDark, busy;
     private boolean previewGallery;
     private boolean homeFoldersExpanded, folderFromHome, animateFolders;
@@ -139,6 +144,7 @@ public final class MainActivity extends FragmentActivity {
 
     private void readPreferences() {
         theme = store.option("theme","dark");
+        motion=Boolean.parseBoolean(store.option("interfaceMotion","true"));
         String viewMode=store.option("gallery","false");
         gallery=!"false".equals(viewMode);
         previewGallery="preview".equals(viewMode);
@@ -157,7 +163,7 @@ public final class MainActivity extends FragmentActivity {
     }
     private void applyDesign() {
         systemDark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        d = new Design(this, theme.equals("dark") || theme.equals("system") && systemDark);
+        d = new Design(this, theme.equals("dark") || theme.equals("system") && systemDark,motion);
         setTheme(d.dark ? R.style.AppTheme : R.style.LightControls);
         Window window = getWindow();
         window.setStatusBarColor(Color.TRANSPARENT);
@@ -192,6 +198,7 @@ public final class MainActivity extends FragmentActivity {
     }
 
     private void shell() {
+        clearPanelTransition();
         host = new FrameLayout(this);
         host.setBackgroundColor(d.background);
         root=d.column();
@@ -265,6 +272,8 @@ public final class MainActivity extends FragmentActivity {
 
     @Override protected void onPause() {
         paused=true;
+        clearPanelTransition();
+        clearScreenTransition();
         BackupJob.pause(this);
         privacyEpoch++;
         cancelBiometric();
@@ -346,7 +355,88 @@ public final class MainActivity extends FragmentActivity {
         listPosition=list.getFirstVisiblePosition(); listOffset=list.getChildAt(0).getTop();
     }
     private void resetList() { listPosition=listOffset=0; }
+    private void clearScreenTransition() {
+        if (departingScreen==null) return;
+        View old=departingScreen;
+        departingScreen=null;
+        old.animate().cancel();
+        host.removeView(old);
+    }
+
+    private void depart(View old,float x,float y,long duration) {
+        if (old==null || !d.animate()) return;
+        FrameLayout frame=host;
+        FrameLayout overlay=new FrameLayout(this) {
+            @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) { return false; }
+        };
+        departingScreen=overlay;
+        overlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        old.animate().cancel();
+        overlay.setTranslationX(old.getTranslationX());
+        overlay.setTranslationY(old.getTranslationY());
+        old.setTranslationX(0f);
+        old.setTranslationY(0f);
+        overlay.addView(old,new FrameLayout.LayoutParams(-1,-1));
+        frame.addView(overlay,1,new FrameLayout.LayoutParams(-1,-1));
+        overlay.animate().translationX(x).translationY(y).setDuration(duration).setInterpolator(Design.EASE)
+            .withEndAction(() -> {
+                frame.removeView(overlay);
+                if (departingScreen==overlay) departingScreen=null;
+            }).start();
+    }
+
+    private void clearPanelTransition() {
+        if (departingPanel==null) return;
+        View old=departingPanel;
+        departingPanel=null;
+        old.animate().cancel();
+        host.getOverlay().remove(old);
+    }
+
+    private int panelTravel() {
+        int height;
+        if (Build.VERSION.SDK_INT>=30) height=getWindowManager().getCurrentWindowMetrics().getBounds().height();
+        else {
+            Point available=new Point();
+            getWindowManager().getDefaultDisplay().getSize(available);
+            height=available.y;
+        }
+        return Math.max(host.getHeight(),height)-root.getTop()+1;
+    }
+
+    private void dismissPanel(View content,boolean editorPanel,Runnable reveal) {
+        if (!d.animate() || root.getWidth()==0 || root.getHeight()==0) { reveal.run(); return; }
+        FrameLayout window=host;
+        int left=root.getLeft(), top=root.getTop(), width=root.getWidth(), height=root.getHeight();
+        int travel=editorPanel ? panelTravel() : dp(18);
+        FrameLayout layer=new FrameLayout(this);
+        layer.setBackgroundColor(editorPanel ? d.paper : d.background);
+        layer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        if (content!=null) {
+            content.animate().cancel();
+            layer.setTranslationY(content.getTranslationY());
+            layer.setAlpha(content.getAlpha());
+            content.setTranslationY(0);
+            content.setAlpha(1);
+        }
+        reveal.run();
+        if (content!=null) layer.addView(content,new FrameLayout.LayoutParams(width,height));
+        int layerHeight=editorPanel ? travel : height;
+        layer.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(layerHeight,View.MeasureSpec.EXACTLY));
+        layer.layout(left,top,left+width,top+layerHeight);
+        departingPanel=layer;
+        window.getOverlay().add(layer);
+        layer.animate().translationY(travel).alpha(editorPanel ? 1f : 0f)
+            .setDuration(editorPanel ? 265 : 205).setInterpolator(PANEL_EXIT).withEndAction(() -> {
+                window.getOverlay().remove(layer);
+                if (departingPanel==layer) departingPanel=null;
+            }).start();
+    }
+
     private void clearBody() {
+        clearPanelTransition();
+        clearScreenTransition();
         clearDockTransition();
         if (snackbar != null) host.removeView(snackbar);
         if (dock != null) { host.removeView(dock); dock=null; }
@@ -441,7 +531,7 @@ public final class MainActivity extends FragmentActivity {
             showResults();
         }
         if (selecting) navigationSelection(column); else navigation(column);
-        if (animate) Design.enter(column,dp(motion));
+        if (animate) d.enter(column,dp(motion));
         host.requestApplyInsets();
     }
 
@@ -449,10 +539,31 @@ public final class MainActivity extends FragmentActivity {
         return getResources().getQuantityString(R.plurals.note_count,count,count);
     }
     private void navigate(String where) {
+        int from=navIndex(tab), to=navIndex(where);
+        if (from==to && section.isEmpty() && screen.isEmpty()) return;
+        boolean horizontal=from!=to && screen.isEmpty() && d.animate() && root.getWidth()>0;
+        View outgoing=horizontal ? root.getChildAt(0) : null;
+        if (screen.isEmpty() && section.isEmpty()) {
+            saveListPosition();
+            tabPositions[from]=listPosition;
+            tabOffsets[from]=listOffset;
+        } else if (folderFromHome) {
+            tabPositions[0]=homeListPosition;
+            tabOffsets[0]=homeListOffset;
+        }
         hideKeyboard();
-        previousTab=navIndex(tab);
-        tab=where; section=""; filter=""; screen=""; folderFromHome=false; selecting=false; selected.clear(); resetList();
-        showHome(true);
+        previousTab=from;
+        tab=where; section=""; filter=""; screen=""; folderFromHome=false; selecting=false; selected.clear();
+        listPosition=tabPositions[to];
+        listOffset=tabOffsets[to];
+        showHome(!horizontal);
+        if (horizontal) {
+            float distance=root.getWidth()*(to>from ? 1 : -1);
+            View incoming=root.getChildAt(0);
+            incoming.setTranslationX(distance);
+            incoming.animate().translationX(0).setInterpolator(Design.EASE).setDuration(300).start();
+            depart(outgoing,-distance,0,300);
+        }
     }
     private void navigateFilter(String kind,String name) {
         navigateFilter(kind,name,false);
@@ -546,7 +657,7 @@ public final class MainActivity extends FragmentActivity {
         tile.setContentDescription(folder.name+" · "+noteCount(folder.count));
         tile.setTooltipText(folder.name);
         tile.setFocusable(true);
-        Design.press(tile,.992f);
+        d.press(tile,.992f);
         tile.setOnClickListener(v -> navigateFilter("folder",folder.name,true));
         onLongPress(tile,view -> { collectionActions("folders",folder.name); return true; });
         return container;
@@ -622,7 +733,7 @@ public final class MainActivity extends FragmentActivity {
                 frame.topMargin=active.getTop();
                 indicator.setLayoutParams(frame);
                 indicator.animate().cancel();
-                if (first && from>=0 && from!=navIndex(tab) && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                if (first && from>=0 && from!=navIndex(tab) && d.animate()) {
                     indicator.setTranslationX(menu.getChildAt(from).getLeft());
                     indicator.animate().translationX(active.getLeft()).setDuration(270).setInterpolator(Design.EASE).start();
                 } else indicator.setTranslationX(active.getLeft());
@@ -642,7 +753,7 @@ public final class MainActivity extends FragmentActivity {
         create.scale=25;
         face.addView(create,new FrameLayout.LayoutParams(-1,-1));
         face.setForeground(d.touch(Color.TRANSPARENT,23));
-        Design.press(face,.93f);
+        d.press(face,.93f);
         compose.addView(face,new FrameLayout.LayoutParams(-1,-1));
         compose.setOnClickListener(v -> createNote());
         LinearLayout.LayoutParams action=lp(dp(58),dp(58));
@@ -666,7 +777,7 @@ public final class MainActivity extends FragmentActivity {
         text.setMaxLines(1); text.setEllipsize(TextUtils.TruncateAt.END); text.setGravity(Gravity.CENTER);
         text.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         item.addView(text,new LinearLayout.LayoutParams(-1,-2));
-        Design.press(item,.93f);
+        d.press(item,.93f);
         item.setOnClickListener(v -> {
             if (tab.equals(key) && section.isEmpty() && screen.isEmpty()) return;
             haptic(v);
@@ -704,7 +815,7 @@ public final class MainActivity extends FragmentActivity {
             if (width>0 && frame.width!=width) { frame.width=width; capsule.setLayoutParams(frame); }
         });
         updateSelection();
-        if (enteringSelection && departingDock==null) Design.enter(capsule,dp(4),.975f);
+        if (enteringSelection && departingDock==null) d.enter(capsule,dp(4),.975f);
         enteringSelection=false;
     }
 
@@ -728,7 +839,7 @@ public final class MainActivity extends FragmentActivity {
         clearDockTransition();
         FrameLayout before=dock;
         if (before==null || before.getVisibility()!=View.VISIBLE || !before.isLaidOut() ||
-            before.getWidth()<=0 || before.getHeight()<=0 || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            before.getWidth()<=0 || before.getHeight()<=0 || !d.animate()) {
             showHome(false);
             return;
         }
@@ -743,7 +854,7 @@ public final class MainActivity extends FragmentActivity {
         departingDock=snapshot;
         frame.getOverlay().add(snapshot);
         snapshot.animate().alpha(0f).scaleX(entering ? 1.018f : .975f).scaleY(.98f)
-            .setDuration(160).setInterpolator(Design.EASE).withEndAction(() -> {
+            .setDuration(190).setInterpolator(Design.EASE).withEndAction(() -> {
                 frame.getOverlay().remove(snapshot);
                 if (departingDock==snapshot) departingDock=null;
             }).start();
@@ -863,7 +974,7 @@ public final class MainActivity extends FragmentActivity {
         if (rows.isEmpty() && !showHomeFolders()) {
             View blank=emptyResults();
             resultArea.addView(blank,lp(-1,-1));
-            if (hadContent && !wasEmpty) Design.enter(blank,dp(3),.995f);
+            if (hadContent && !wasEmpty) d.enter(blank,dp(3),.995f);
             return;
         }
         list=new ListView(this);
@@ -883,13 +994,14 @@ public final class MainActivity extends FragmentActivity {
             }
         });
         resultArea.addView(list,lp(-1,-1));
-        if (hadContent && wasEmpty) Design.enter(list,dp(3),.995f);
+        if (hadContent && wasEmpty) d.enter(list,dp(3),.995f);
         if (listPosition > 0 || listOffset != 0) list.setSelectionFromTop(listPosition,listOffset);
         if (animateFolders) {
             animateFolders=false;
             ListView visible=list;
             visible.setAlpha(.84f);
-            visible.animate().alpha(1).setInterpolator(Design.EASE).setDuration(160).start();
+            if (d.animate()) visible.animate().alpha(1).setInterpolator(Design.EASE).setDuration(190).start();
+            else visible.setAlpha(1);
         }
         if (!animatedNotes.isEmpty()) {
             ListView rendered=list;
@@ -909,7 +1021,7 @@ public final class MainActivity extends FragmentActivity {
     private void animateChanged(View view,Set<String> changes) {
         if (view instanceof NoteCard) {
             NoteCard card=(NoteCard)view;
-            if (card.bound!=null && changes.contains(card.bound.id)) Design.enter(card.row,dp(4));
+            if (card.bound!=null && changes.contains(card.bound.id)) d.enter(card.row,dp(4));
         } else if (view instanceof ViewGroup) {
             ViewGroup group=(ViewGroup)view;
             for (int i=0;i<group.getChildCount();i++) animateChanged(group.getChildAt(i),changes);
@@ -1226,9 +1338,9 @@ public final class MainActivity extends FragmentActivity {
                 addView(d.rule(),rule);
             }
             row.setFocusable(true);
-            Design.press(row,.992f);
+            d.press(row,.992f);
             row.setOnClickListener(v -> {
-                if (!selecting) { saveListPosition(); hideKeyboard(); open(bound,false); }
+                if (!selecting) { saveListPosition(); hideKeyboard(); open(bound,false,tab.equals("search") ? query : ""); }
                 else toggleSelection(bound);
             });
             onLongPress(row,v -> { if (!selecting) noteActions(bound); else toggleSelection(bound); return true; });
@@ -1480,25 +1592,43 @@ public final class MainActivity extends FragmentActivity {
         if (section.equals("tag")) draft.tags.add(filter);
         open(draft,true);
     }
-    private void open(NotesStore.Note note, boolean fresh) {
+    private void open(NotesStore.Note note, boolean fresh) { open(note,fresh,""); }
+
+    private void open(NotesStore.Note note, boolean fresh,String find) {
         if (note.locked()) { requestOpen(note); return; }
         if (note.protectedNote() && editorKey==null) return;
         clearBody();
-        editor=new EditorPane(this,note);
-        host.setBackgroundColor(d.paper);
-        root.setBackgroundColor(d.paper);
+        editor=new EditorPane(this,note,note.protectedNote() ? "" : find);
         root.addView(editor,lp(-1,-1));
-        editor.setPivotY(0);
-        Design.enter(editor,dp(fresh ? 8 : 5),fresh ? .982f : .994f);
+        EditorPane opened=editor;
+        if (d.animate() && root.getHeight()>0) {
+            opened.setTranslationY(panelTravel());
+            opened.animate().translationY(0).setDuration(310).setInterpolator(PANEL_ENTER)
+                .withEndAction(() -> {
+                    if (editor!=opened) return;
+                    host.setBackgroundColor(d.paper);
+                    root.setBackgroundColor(d.paper);
+                    if (fresh && !paused) opened.focusNewNote();
+                }).start();
+        } else {
+            host.setBackgroundColor(d.paper);
+            root.setBackgroundColor(d.paper);
+            if (fresh) opened.focusNewNote();
+        }
         host.requestApplyInsets();
-        if (fresh) editor.focusNewNote();
     }
+
     void closeEditor() {
         if (editor == null) return;
         if (editorKey!=null) { endProtectedEditor(true); return; }
         editor.flush();
         if (pendingWrites.contains(editor.note.id)) return;
-        hideKeyboard(); editor=null; showHome(true,-4);
+        EditorPane closed=editor;
+        dismissPanel(closed,true,() -> {
+            editor=null;
+            hideKeyboard();
+            showHome(false);
+        });
     }
     void saveDraft(NotesStore.Note n,boolean changed,boolean cursorChanged) {
         if (!changed && !cursorChanged && !pendingWrites.contains(n.id)) return;
@@ -1569,7 +1699,8 @@ public final class MainActivity extends FragmentActivity {
         if (closing!=null) closing.discardPrivate();
         Vault.forget(editorKey);
         editorKey=null;
-        showHome(animate,-4);
+        if (animate) dismissPanel(null,true,() -> showHome(false));
+        else showHome(false);
         host.postOnAnimation(() -> host.postOnAnimation(() -> {
             if (!paused && editorKey==null && !applyingProtection) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         }));
@@ -2150,6 +2281,25 @@ public final class MainActivity extends FragmentActivity {
         message(t(R.string.ui_copied));
     }
 
+    private void shareNote(NotesStore.Note note) {
+        if (!canExport(note)) return;
+        if (note.protectedNote()) {
+            confirm(t(R.string.ui_share_unencrypted),t(R.string.ui_share_private_detail),t(R.string.ui_share_note),
+                () -> sendNote(note));
+        } else sendNote(note);
+    }
+
+    private void sendNote(NotesStore.Note note) {
+        if (!canExport(note)) return;
+        editor.flush();
+        if (pendingWrites.contains(note.id)) return;
+        Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain");
+        send.putExtra(Intent.EXTRA_SUBJECT,note.label());
+        send.putExtra(Intent.EXTRA_TEXT,RichText.text(note));
+        try { startActivity(Intent.createChooser(send,t(R.string.ui_share_note))); }
+        catch (ActivityNotFoundException unavailable) { message(t(R.string.ui_no_share_app)); }
+    }
+
     private boolean canExport(NotesStore.Note note) {
         return !paused && editor!=null && editor.note==note && !note.locked()
             && (!note.protectedNote() || editorKey!=null);
@@ -2244,7 +2394,8 @@ public final class MainActivity extends FragmentActivity {
             Item restore=item("undo",t(R.string.ui_restore),() -> restore(Collections.singletonList(n)));
             Item delete=danger("trash",t(R.string.ui_delete_permanently),() -> deleteForever(Collections.singletonList(n)));
             if (editor==null) sheet(n.label(),item("box",t(R.string.ui_select_note),() -> toggleSelection(n)),restore,delete);
-            else sheet(n.label(),item("share",t(R.string.ui_save_as),() -> saveNoteAs(n)),restore,delete);
+            else sheet(n.label(),item("share",t(R.string.ui_share_note),() -> shareNote(n)),
+                item("share",t(R.string.ui_save_as),() -> saveNoteAs(n)),restore,delete);
             return;
         }
         ArrayList<Item> actions=new ArrayList<>();
@@ -2253,6 +2404,7 @@ public final class MainActivity extends FragmentActivity {
         actions.add(item("star",n.favorite ? t(R.string.ui_remove_from_favorites) : t(R.string.ui_add_to_favorites),() -> mutate(Collections.singletonList(n),a -> a.favorite=!a.favorite)));
         actions.add(groupStart(item("folder",t(R.string.ui_move_to_folder),() -> move(Collections.singletonList(n)))));
         if (editor!=null) {
+            actions.add(item("share",t(R.string.ui_share_note),() -> shareNote(n)));
             actions.add(item("share",t(R.string.ui_save_as),() -> saveNoteAs(n)));
             actions.add(item("tag",t(R.string.ui_tags),() -> noteTags(n)));
             if (n.hasContent() || persisted.contains(n.id)) actions.add(item("archive",
@@ -2426,17 +2578,20 @@ public final class MainActivity extends FragmentActivity {
     }
 
     private void settings(boolean animate) {
+        LinearLayout page=d.column();
+        page.setBackgroundColor(d.background);
+        root.addView(page,lp(-1,-1));
         LinearLayout head=d.row();
         head.setPadding(Math.max(dp(8),contentMargin()-dp(16)),dp(9),contentMargin(),dp(7));
-        head.addView(d.button("back",t(R.string.ui_back),d.text,() -> { screen=""; showHome(true); }),lp(dp(48),dp(48)));
+        head.addView(d.button("back",t(R.string.ui_back),d.text,this::leaveSettingsPage),lp(dp(48),dp(48)));
         TextView title=d.heading(t(R.string.ui_settings),32,d.text); head.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        root.addView(head,lp(-1,-2));
+        page.addView(head,lp(-1,-2));
         ScrollView scroll=new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout content=d.column();
         content.setPadding(contentMargin(),0,contentMargin(),dp(20));
         scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
-        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout appearance=settingGroup(content,t(R.string.ui_appearance));
         setting(appearance,"theme",0xff7397d0,t(R.string.ui_theme),themeLabel(),() -> sheet(t(R.string.ui_theme),choice(t(R.string.ui_system_default),theme.equals("system"),() -> change("theme","system")),
             choice(t(R.string.ui_light),theme.equals("light"),() -> change("theme","light")),
@@ -2447,6 +2602,9 @@ public final class MainActivity extends FragmentActivity {
         setting(appearance,"text",0xff9099ae,t(R.string.ui_language),
             chosen.equals("en") ? "English" : chosen.equals("ru") ? t(R.string.ui_russian_endonym) : t(R.string.ui_language_system),
             this::chooseLanguage);
+        setting(appearance,"pulse",0xffb78bc5,t(R.string.ui_interface_motion),t(motion ? R.string.ui_on : R.string.ui_off),() ->
+            sheet(t(R.string.ui_interface_motion),choice(t(R.string.ui_on),motion,() -> change("interfaceMotion","true")),
+                choice(t(R.string.ui_off),!motion,() -> change("interfaceMotion","false"))));
         LinearLayout editing=settingGroup(content,t(R.string.ui_editor));
         setting(editing,"text",0xff7b9ed4,t(R.string.ui_text_size),size+" sp",() -> sheet(t(R.string.ui_text_size),choice(t(R.string.ui_compact_16_sp),size==16,() -> change("size","16")),
             choice(t(R.string.ui_default_18_sp),size==18,() -> change("size","18")),choice(t(R.string.ui_large_21_sp),size==21,() -> change("size","21")),
@@ -2501,7 +2659,11 @@ public final class MainActivity extends FragmentActivity {
             item("folder",t(R.string.ui_from_automatic_backup_folder),() -> pickBackupTree(RESTORE_TREE))));
         LinearLayout info=settingGroup(content,t(R.string.ui_about));
         setting(info,"note",0xffa0a0b0,getString(R.string.app_name_in_app),t(R.string.ui_version)+versionName(),this::about);
-        if (animate) { Design.enter(head,dp(4)); Design.enter(scroll,dp(7)); }
+        if (animate && d.animate()) {
+            page.setAlpha(.78f);
+            page.setTranslationY(dp(18));
+            page.animate().alpha(1f).translationY(0).setDuration(235).setInterpolator(PANEL_ENTER).start();
+        }
     }
     private void chooseLanguage() {
         String chosen=AppLanguage.selected(this);
@@ -2536,6 +2698,10 @@ public final class MainActivity extends FragmentActivity {
         switch (screen) {
             case "privacy": case "license": case "components": openScreen("about"); return;
             case "about": case "backup": openScreen("settings"); return;
+            case "settings": dismissPanel(root.getChildAt(0),false,() -> {
+                screen="";
+                showHome(false);
+            }); return;
             default: openScreen("");
         }
     }
@@ -2555,7 +2721,7 @@ public final class MainActivity extends FragmentActivity {
         content.setPadding(contentMargin(),dp(10),contentMargin(),dp(30));
         scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        if (animate) { Design.enter(header,dp(3)); Design.enter(scroll,dp(7)); }
+        if (animate) { d.enter(header,dp(3)); d.enter(scroll,dp(7)); }
         return content;
     }
 
@@ -2732,7 +2898,8 @@ public final class MainActivity extends FragmentActivity {
     private String backupInterval(int days) {
         switch (days) {
             case 3: return t(R.string.ui_every_3_days);
-            case 5: return t(R.string.ui_every_5_days);
+            case BackupJob.EVERY_LAUNCH: return t(R.string.ui_backup_every_launch);
+            case BackupJob.TWELVE_HOURS: return t(R.string.ui_backup_twice_daily);
             case 7: return t(R.string.ui_weekly);
             default: return t(R.string.ui_daily);
         }
@@ -2740,7 +2907,7 @@ public final class MainActivity extends FragmentActivity {
 
     private void chooseBackupInterval(boolean chooseFolder) {
         ArrayList<Item> options=new ArrayList<>();
-        for (int days:new int[]{1,3,5,7}) options.add(choice(backupInterval(days),BackupJob.days(this)==days,() -> {
+        for (int days:new int[]{BackupJob.EVERY_LAUNCH,BackupJob.TWELVE_HOURS,1,3,7}) options.add(choice(backupInterval(days),BackupJob.days(this)==days,() -> {
             if (chooseFolder) { selectedBackupDays=days; pickBackupTree(BACKUP_TREE); }
             else { BackupJob.interval(this,days); showHome(false); }
         }));
@@ -2853,6 +3020,7 @@ public final class MainActivity extends FragmentActivity {
         catch (RuntimeException e) { failure(t(R.string.ui_couldn_t_save_the_setting),e); return; }
         switch (key) {
             case "theme": theme=value; applyDesign(); shell(); break;
+            case "interfaceMotion": motion=Boolean.parseBoolean(value); applyDesign(); break;
             case "sort": sort=value; resetList(); break;
             case "gallery": gallery=!"false".equals(value); previewGallery="preview".equals(value); resetList(); break;
             case "haptic": vibrate=Boolean.parseBoolean(value); return;
@@ -2860,7 +3028,7 @@ public final class MainActivity extends FragmentActivity {
             default: break;
         }
         showHome(key.equals("theme") || key.equals("sort"));
-        if (key.equals("gallery") && resultArea!=null) Design.enter(resultArea,dp(4));
+        if (key.equals("gallery") && resultArea!=null) d.enter(resultArea,dp(4));
     }
 
     static final class Item {
@@ -2901,7 +3069,7 @@ public final class MainActivity extends FragmentActivity {
             row.addView(tail,lp(-2,-2));
         }
         row.setFocusable(true);
-        Design.press(row,.982f);
+        d.press(row,.982f);
         row.setOnClickListener(v -> action.run());
         return row;
     }
@@ -2960,7 +3128,7 @@ public final class MainActivity extends FragmentActivity {
             win.setBackgroundDrawableResource(android.R.color.transparent);
             win.setGravity(Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
             win.setDimAmount(d.dark ? .41f : .27f);
-            win.setWindowAnimations(android.animation.ValueAnimator.areAnimatorsEnabled() ? R.style.NotesSlide : 0);
+            win.setWindowAnimations(d.animate() ? R.style.NotesSlide : 0);
             win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         }
         dialog.show();
@@ -2989,7 +3157,7 @@ public final class MainActivity extends FragmentActivity {
         row.setSelected(item.checked);
         row.setBackground(d.touch(item.checked ? d.inset : Color.TRANSPARENT,11));
         row.setFocusable(true);
-        Design.press(row,.982f);
+        d.press(row,.982f);
         row.setOnClickListener(v -> { haptic(v); action.run(); });
         return row;
     }
@@ -3030,7 +3198,7 @@ public final class MainActivity extends FragmentActivity {
         if (win != null) {
             win.setBackgroundDrawableResource(android.R.color.transparent);
             win.setDimAmount(d.dark ? .50f : .31f);
-            win.setWindowAnimations(android.animation.ValueAnimator.areAnimatorsEnabled() ? R.style.NotesDialog : 0);
+            win.setWindowAnimations(d.animate() ? R.style.NotesDialog : 0);
             win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
                 (ime ? WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE : 0));
         }
@@ -3077,11 +3245,11 @@ public final class MainActivity extends FragmentActivity {
         int width=Math.min(getResources().getDisplayMetrics().widthPixels-dp(36),dp(404));
         FrameLayout.LayoutParams position=new FrameLayout.LayoutParams(width,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
         position.bottomMargin=dockHeight()+dp(19);
-        host.addView(notice,position); Design.enter(notice,dp(8));
+        host.addView(notice,position); d.enter(notice,dp(8));
         handler.postDelayed(() -> {
             if (!(notice.getParent() instanceof FrameLayout)) return;
             FrameLayout parent=(FrameLayout)notice.getParent();
-            if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            if (d.animate()) {
                 notice.animate().alpha(0).translationY(dp(6)).setDuration(140)
                     .withEndAction(() -> parent.removeView(notice)).start();
             } else parent.removeView(notice);
@@ -3312,7 +3480,7 @@ public final class MainActivity extends FragmentActivity {
         status.addView(text,lp(-2,-2));
         cover.addView(status,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
         frame.addView(cover,new FrameLayout.LayoutParams(-1,-1));
-        Design.enter(status,dp(5));
+        d.enter(status,dp(5));
         executeWork(work,(value,issue) -> {
             busy=false;
             frame.removeView(cover);
