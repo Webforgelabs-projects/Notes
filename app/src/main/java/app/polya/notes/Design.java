@@ -244,6 +244,20 @@ final class Design {
                     c.drawPath(outline,p);
                     break;
                 }
+                case "calendar":
+                case "week":
+                    c.drawRoundRect(4,5,20,21,2,2,p); line(c,4,10,20,10);
+                    line(c,8,3,8,7); line(c,16,3,16,7);
+                    if ("week".equals(symbol)) { line(c,8,15,16,15); line(c,8,18,13,18); }
+                    break;
+                case "sun":
+                    c.drawCircle(12,12,4,p);
+                    for (int i=0;i<8;i++) { line(c,12,2,12,5); c.rotate(45,12,12); }
+                    break;
+                case "repeat":
+                    path(c,19,6,6,6,4,8,4,11); path(c,16,3,19,6,16,9);
+                    path(c,5,18,18,18,20,16,20,13); path(c,8,15,5,18,8,21);
+                    break;
                 case "clock": c.drawCircle(12,12,8,p); path(c,12,7,12,12,15,14); break;
                 case "lock":
                 case "unlock":
@@ -265,6 +279,9 @@ final class Design {
                 case "close": line(c,6,6,18,18); line(c,18,6,6,18); break;
                 case "grid": for (int y=4;y<=14;y+=10) for (int x=4;x<=14;x+=10) c.drawRoundRect(x,y,x+6,y+6,1,1,p); break;
                 case "list": for (int y=5;y<=19;y+=7) { line(c,8,y,20,y); line(c,4,y,4.1f,y); } break;
+                case "bell":
+                    path(c,5,17,7,14,7,9,8,6,10,4,14,4,16,6,17,9,17,14,19,17,5,17);
+                    c.drawArc(10,17,14,21,0,180,false,p); break;
                 case "share": path(c,8,8,12,4,16,8); line(c,12,4,12,15); path(c,7,11,4,11,4,20,20,20,20,11,17,11); break;
                 case "copy": c.drawRoundRect(8,8,20,21,2,2,p); path(c,16,5,16,3,4,3,4,16,6,16); break;
                 case "download": path(c,8,11,12,15,16,11); line(c,12,4,12,15); path(c,4,15,4,20,20,20,20,15); break;

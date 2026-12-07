@@ -28,7 +28,7 @@ import java.util.function.Consumer;
 import java.util.function.BiConsumer;
 
 public final class MainActivity extends FragmentActivity {
-    static final int PICK_FILE=10, PICK_IMAGE=11, SAVE_BACKUP=12, RESTORE_BACKUP=13, EXPORT=14, SAVE_NOTE=15, BACKUP_TREE=16, RESTORE_TREE=17;
+    static final int PICK_FILE=10, PICK_IMAGE=11, SAVE_BACKUP=12, RESTORE_BACKUP=13, EXPORT=14, SAVE_NOTE=15, BACKUP_TREE=16, RESTORE_TREE=17, IMPORT_NOTES=18, IMPORT_TREE=19;
 
     private static final android.view.animation.Interpolator PANEL_ENTER=new android.view.animation.PathInterpolator(.22f,.12f,.26f,1f);
     private static final android.view.animation.Interpolator PANEL_EXIT=new android.view.animation.PathInterpolator(.28f,.08f,.57f,.82f);
@@ -138,8 +138,36 @@ public final class MainActivity extends FragmentActivity {
         try { TrashCleanup.schedule(this); }
         catch (RuntimeException error) { android.util.Log.w("Polya","Unable to schedule trash cleanup"); }
         TrashCleanup.listen(this);
-        IO.execute(() -> TrashCleanup.prune(getApplicationContext()));
+        handler.post(() -> openReminder(getIntent()));
+        Context application=getApplicationContext();
+        IO.execute(() -> {
+            try (NotesStore housekeeping=new NotesStore(application)) { housekeeping.recoverIncompleteRestores(); }
+            catch (RuntimeException error) { android.util.Log.w("Graphite","Restore cleanup pending"); }
+            File[] abandoned=application.getCacheDir().listFiles((folder,name) ->
+                name.matches("graphite-(import|input|index)-[0-9]+\\.(zip|manifest)"));
+            if (abandoned!=null) for (File item:abandoned) item.delete();
+            TrashCleanup.prune(application);
+        });
+    }
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handler.post(() -> openReminder(intent));
+    }
+
+    private void openReminder(Intent intent) {
+        if (store==null || intent==null || !ReminderReceiver.ACTION.equals(intent.getAction())) return;
+        String id=intent.getStringExtra(ReminderReceiver.NOTE);
+        if (id==null || paused || busy) return;
+        NotesStore.Note target=find(id);
+        if (target==null || target.state==NotesStore.TRASH) return;
+        if (editor!=null) {
+            closeEditor();
+            if (editor!=null) return;
+        }
+        intent.removeExtra(ReminderReceiver.NOTE);
+        open(target,false);
     }
 
     private void readPreferences() {
@@ -256,7 +284,13 @@ public final class MainActivity extends FragmentActivity {
     @Override protected void onResume() {
         super.onResume();
         paused=false;
+        if (store!=null) {
+            boolean exact=ReminderReceiver.exactAvailable(this);
+            if (lastExactAccess==null || lastExactAccess!=exact) ReminderReceiver.refresh(this);
+            lastExactAccess=exact;
+        }
         retryProtectedWrites();
+        handler.post(() -> openReminder(getIntent()));
         BackupJob.resume(this,this::prepareAutomaticBackup,() -> { if (screen.equals("backup")) showHome(false); });
         protectRecents();
         if (editorKey==null && host!=null) host.postOnAnimation(() -> host.postOnAnimation(() -> {
@@ -283,6 +317,8 @@ public final class MainActivity extends FragmentActivity {
             if (editorKey!=null) endProtectedEditor(false);
             else editor.flush();
         }
+        Vault.forget(exportMenuKey);
+        exportMenuKey=null;
         super.onPause();
     }
     @Override protected void onStop() {
@@ -291,6 +327,8 @@ public final class MainActivity extends FragmentActivity {
     }
     @Override protected void onDestroy() {
         TrashCleanup.unlisten(this);
+        Vault.forget(exportKey);
+        Vault.forget(exportMenuKey);
         if (pendingExport!=null) { pendingExport.clear(); pendingExport=null; }
         super.onDestroy();
     }
@@ -557,6 +595,13 @@ public final class MainActivity extends FragmentActivity {
         listPosition=tabPositions[to];
         listOffset=tabOffsets[to];
         showHome(!horizontal);
+        if ("search".equals(where) && search!=null) {
+            EditText field=search;
+            field.requestFocus();
+            field.post(() -> {
+                if (field==search && field.isShown() && field.hasFocus()) showKeyboard(field);
+            });
+        }
         if (horizontal) {
             float distance=root.getWidth()*(to>from ? 1 : -1);
             View incoming=root.getChildAt(0);
@@ -682,7 +727,7 @@ public final class MainActivity extends FragmentActivity {
             case "trash": return t(R.string.ui_recently_deleted);
             case "folder": return filter;
             case "tag": return "#" + filter;
-            default: return getString(R.string.app_name_in_app);
+            default: return getString(R.string.launcher_name);
         }
     }
     private int navIndex(String key) { return key.equals("notes") ? 0 : key.equals("organize") ? 1 : 2; }
@@ -783,7 +828,7 @@ public final class MainActivity extends FragmentActivity {
             haptic(v);
             navigate(key);
         });
-        menu.addView(item,new LinearLayout.LayoutParams(0,-1,1));
+        menu.addView(item,new LinearLayout.LayoutParams(0,-2,1));
     }
     private void navigationSelection(View source) {
         FrameLayout footer=new FrameLayout(this);
@@ -1180,7 +1225,7 @@ public final class MainActivity extends FragmentActivity {
         final FrameLayout paper;
         final TextView excerpt, title, date;
         final ImageView previewImage;
-        final Design.Glyph lock, selection;
+        final Design.Glyph lock, selection, reminder;
         final View fade;
         NotesStore.Note bound;
 
@@ -1215,6 +1260,9 @@ public final class MainActivity extends FragmentActivity {
             paper.addView(lock,new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.CENTER));
             selection=new Design.Glyph(MainActivity.this,"selection",d.text);
             selection.scale=18;
+            reminder=new Design.Glyph(MainActivity.this,"bell",d.muted);
+            reminder.scale=15;
+            reminder.setContentDescription(t(R.string.ui_reminder_generic));
             paper.addView(selection,new FrameLayout.LayoutParams(dp(34),dp(34),Gravity.TOP|Gravity.END));
             addView(paper,lp(-1,-2));
             title=d.label("",14,d.text,Design.MEDIUM);
@@ -1223,7 +1271,10 @@ public final class MainActivity extends FragmentActivity {
             addView(title,lp(-1,-2));
             date=d.label("",12,d.muted,Design.SANS);
             date.setPadding(dp(3),dp(3),dp(3),0);
-            addView(date,lp(-1,-2));
+            LinearLayout foot=d.row();
+            foot.addView(date,new LinearLayout.LayoutParams(0,-2,1));
+            foot.addView(reminder,lp(dp(20),dp(18)));
+            addView(foot,lp(-1,-2));
             for (View view:new View[]{excerpt,title,date,previewImage,lock,selection,fade})
                 view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
@@ -1233,6 +1284,7 @@ public final class MainActivity extends FragmentActivity {
             boolean locked=note.protectedNote();
             updateSelection();
             lock.setVisibility(locked ? VISIBLE : GONE);
+            reminder.setVisibility(ReminderReceiver.active(note) ? VISIBLE : GONE);
             excerpt.setVisibility(locked ? GONE : VISIBLE);
             fade.setVisibility(!locked && note.body.length()>240 ? VISIBLE : GONE);
             previewImage.setTag(null);
@@ -1280,7 +1332,7 @@ public final class MainActivity extends FragmentActivity {
     private final class NoteCard extends LinearLayout {
         final TextView title, body, meta, listDate;
         final ImageView image;
-        final Design.Glyph state, lock, selectionMark;
+        final Design.Glyph state, lock, selectionMark, reminder;
         final LinearLayout row;
         final boolean tiled;
         NotesStore.Note bound;
@@ -1305,6 +1357,10 @@ public final class MainActivity extends FragmentActivity {
             headline.addView(title,new LinearLayout.LayoutParams(0,-2,1));
             state=new Design.Glyph(MainActivity.this,"star",d.muted); state.scale=15;
             headline.addView(state,lp(dp(25),dp(21)));
+            reminder=new Design.Glyph(MainActivity.this,"bell",d.muted);
+            reminder.scale=15;
+            reminder.setContentDescription(t(R.string.ui_reminder_generic));
+            headline.addView(reminder,lp(dp(24),dp(21)));
             lock=new Design.Glyph(MainActivity.this,"lock",d.muted); lock.scale=15;
             headline.addView(lock,lp(dp(25),dp(21)));
             selectionMark=new Design.Glyph(MainActivity.this,"selection",d.accent);
@@ -1360,6 +1416,7 @@ public final class MainActivity extends FragmentActivity {
             row.setAlpha(1f);
             row.setTranslationY(0f);
             bound=n;
+            reminder.setVisibility(ReminderReceiver.active(n) ? VISIBLE : GONE);
             title.setText(hit(n.label(),false));
             body.setText(hit(snippet(n),true));
             String date=shortDate(sort.equals("created") ? n.created : n.modified);
@@ -1533,7 +1590,7 @@ public final class MainActivity extends FragmentActivity {
             finally { if (key!=null) Vault.forget(key); }
         },result -> {
             @SuppressWarnings("unchecked") List<NotesStore.Note> moved=(List<NotesStore.Note>)result;
-            moved.forEach(this::replaceRow);
+            moved.forEach(row -> { replaceRow(row); ReminderReceiver.cancel(this,row.id); });
             folders.remove(folder);
             if (section.equals("folder") && filter.equalsIgnoreCase(folder)) leaveSection();
             else showHome(true);
@@ -2087,9 +2144,8 @@ public final class MainActivity extends FragmentActivity {
             dialog.dismiss();
             if (skip!=null) skip.run();
         });
-        TextView apply=d.action(action,() -> {});
-        apply.setTextColor(d.onAccent);
-        apply.setBackground(d.touch(d.accent,13));
+        cancel.setBackground(d.touch(d.inset,13));
+        TextView apply=primaryAction(action,() -> {});
         actions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));
         actions.addView(apply,new LinearLayout.LayoutParams(0,-2,1.55f));
         panel.addView(actions,lp(-1,-2));
@@ -2182,6 +2238,83 @@ public final class MainActivity extends FragmentActivity {
         });
     }
 
+    private boolean backupEncrypted() { return !store.option(BackupCipher.OPTION,"").isEmpty(); }
+
+    private void confirmPassword(String title,Consumer<byte[]> action) {
+        int epoch=privacyEpoch;
+        passwordDialog(title,t(R.string.ui_confirm_your_shared_notes_password),t(R.string.ui_continue),
+            new String[]{t(R.string.ui_password)},-1,fields -> passwordWork(t(R.string.ui_checking_password),fields,
+                () -> store.authenticate(fields[0]),result -> {
+                    byte[] key=(byte[])result;
+                    try { if (!paused && epoch==privacyEpoch && !isDestroyed()) action.accept(key); }
+                    finally { Vault.forget(key); }
+                }));
+    }
+
+    private void configureBackupEncryption(boolean enabled) {
+        boolean create=!store.hasPassword();
+        passwordDialog(create ? t(R.string.ui_set_password) : t(R.string.ui_encrypt_backups),
+            create ? t(R.string.ui_this_password_protects_selected_notes_if) : t(R.string.ui_confirm_your_shared_notes_password),
+            t(R.string.ui_save),create ? new String[]{t(R.string.ui_new_password),t(R.string.ui_repeat_password)}
+                : new String[]{t(R.string.ui_password)},create ? 0 : -1,fields -> {
+                    passwordWork(t(R.string.ui_saving_password),fields,() -> {
+                        store.setBackupEncryption(fields[0],enabled);
+                        return null;
+                    },ignored -> {
+                        BackupJob.protectionChanged(this);
+                        protectRecents();
+                        showHome(false);
+                    });
+                });
+    }
+
+    private byte[] exportKey, exportMenuKey;
+    private boolean exportApproved;
+
+    private void massExport() {
+        boolean protectedNotes=notes.stream().anyMatch(note -> note.locked() && note.state!=NotesStore.TRASH);
+        if (backupEncrypted()) confirmPassword(t(R.string.ui_export_notes),key -> {
+            if (protectedNotes) exportOptions(key);
+            else chooseExport(null);
+        });
+        else if (protectedNotes) exportOptions(null);
+        else chooseExport(null);
+    }
+
+    private void exportOptions(byte[] key) {
+        byte[] authorized=key==null ? null : key.clone();
+        Dialog options=sheet(t(R.string.ui_export_notes),under(t(R.string.ui_export_warning),
+            item("share",t(R.string.ui_export_everything),() -> {
+                if (authorized!=null) chooseExport(authorized);
+                else confirmPassword(t(R.string.ui_export_notes),this::chooseExport);
+            })),item("note",t(R.string.ui_export_public),() -> chooseExport(null)));
+        if (authorized!=null) {
+            exportMenuKey=authorized;
+            options.setOnDismissListener(dialog -> {
+                if (exportMenuKey==authorized) exportMenuKey=null;
+                Vault.forget(authorized);
+            });
+        }
+    }
+
+    private void chooseExport(byte[] key) {
+        Vault.forget(exportKey);
+        exportKey=key==null ? null : key.clone();
+        exportApproved=true;
+        byte[] approved=exportKey;
+        if (approved!=null) handler.postDelayed(() -> {
+            if (exportKey!=approved) return;
+            Vault.forget(exportKey);
+            exportKey=null;
+            exportApproved=false;
+        },120_000);
+        if (!document(EXPORT,"application/zip",getString(R.string.export_filename))) {
+            exportApproved=false;
+            Vault.forget(exportKey);
+            exportKey=null;
+        }
+    }
+
     private void restoreLibrary(Uri uri,char[] backupPassword,char[] currentPassword) {
         restoreLibrary(uri,backupPassword,currentPassword,false);
     }
@@ -2191,7 +2324,12 @@ public final class MainActivity extends FragmentActivity {
     }
 
     private void restoreLibrary(Uri uri,char[] backupPassword,char[] currentPassword,boolean automatic,boolean skipProtected) {
-        if (busy) { Vault.forget(backupPassword); Vault.forget(currentPassword); return; }
+        restoreLibrary(uri,backupPassword,currentPassword,automatic,skipProtected,backupPassword);
+    }
+
+    private void restoreLibrary(Uri uri,char[] backupPassword,char[] currentPassword,boolean automatic,boolean skipProtected,
+                                char[] protectedPassword) {
+        if (busy) { Vault.forget(backupPassword); Vault.forget(currentPassword); Vault.forget(protectedPassword); return; }
         archiveOperation(t(R.string.ui_restoring_notes),progress -> {
             File bridge=null;
             try {
@@ -2204,17 +2342,21 @@ public final class MainActivity extends FragmentActivity {
                 try (InputStream source=automatic ? new FileInputStream(bridge) : getContentResolver().openInputStream(uri)) {
                     if (source==null) throw new IOException("Unavailable backup");
                     progress.additions=new ArrayList<>();
-                    store.mergeBackup(progress.input(source),backupPassword,currentPassword,skipProtected,progress);
+                    store.mergeBackup(progress.input(source),backupPassword,currentPassword,skipProtected,progress,false,protectedPassword);
                     return progress.additions;
                 }
             } finally {
                 if (bridge!=null) bridge.delete();
-                Vault.forget(backupPassword); Vault.forget(currentPassword);
+                Vault.forget(backupPassword); Vault.forget(currentPassword); Vault.forget(protectedPassword);
             }
         },result -> {
             @SuppressWarnings("unchecked") List<NotesStore.Note> additions=(List<NotesStore.Note>)result;
-            notes.addAll(additions);
-            for (NotesStore.Note note:additions) persisted.add(note.id);
+            additions.forEach(this::replaceRow);
+            for (NotesStore.Note note:additions) {
+                persisted.add(note.id);
+                if (!note.reminder.isEmpty()) ReminderReceiver.schedule(this,note);
+                else ReminderReceiver.cancel(this,note.id);
+            }
             folders=store.names("folders");
             tags=store.names("tags");
             readPreferences();
@@ -2225,15 +2367,25 @@ public final class MainActivity extends FragmentActivity {
             IO.execute(() -> TrashCleanup.prune(getApplicationContext()));
         },error -> {
             if (error instanceof java.util.concurrent.CancellationException) message(t(R.string.ui_restore_canceled));
+            else if (error instanceof BackupCipher.PasswordRequired || error instanceof BackupCipher.Invalid) {
+                passwordDialog(t(R.string.ui_restore_from_backup_2),t(error instanceof BackupCipher.Invalid
+                    ? R.string.ui_backup_invalid : R.string.ui_backup_unlock),t(R.string.ui_restore),
+                    new String[]{t(R.string.ui_backup_password)},-1,
+                    fields -> restoreLibrary(uri,fields[0],null,automatic));
+            }
             else if (error instanceof NotesStore.BackupPasswordRequired) {
                 NotesStore.BackupPasswordRequired request=(NotesStore.BackupPasswordRequired)error;
-                passwordDialog(t(R.string.ui_restore_protected_notes),
+                if (request.encrypted && !request.current) {
+                    passwordDialog(t(R.string.ui_restore_protected_notes),t(R.string.ui_backup_nested),
+                        t(R.string.ui_restore),new String[]{t(R.string.ui_backup_password),t(R.string.ui_backup_protection_password)},
+                        -1,fields -> restoreLibrary(uri,fields[0],null,automatic,false,fields[1]),null,request.incorrect);
+                } else passwordDialog(t(R.string.ui_restore_protected_notes),
                     t(request.current ? R.string.ui_restore_protected_current : R.string.ui_restore_protected_backup),
                     t(R.string.ui_restore),
                     request.current ? new String[]{t(R.string.ui_backup_password),t(R.string.ui_current_password)}
                         : new String[]{t(R.string.ui_backup_password)},-1,
                     fields -> restoreLibrary(uri,fields[0],request.current ? fields[1] : null,automatic),
-                    () -> restoreLibrary(uri,null,null,automatic,true),request.incorrect);
+                    request.encrypted ? null : () -> restoreLibrary(uri,null,null,automatic,true),request.incorrect);
             }
             else if (error instanceof AutomaticBackup.DestinationConflict)
                 message(t(R.string.ui_select_the_specific_notes_backup_folder));
@@ -2283,6 +2435,13 @@ public final class MainActivity extends FragmentActivity {
 
     private void shareNote(NotesStore.Note note) {
         if (!canExport(note)) return;
+        if (backupEncrypted()) authorize(t(R.string.ui_share_note),t(R.string.ui_confirm_note_action),
+            t(R.string.ui_continue),key -> shareAuthorized(note));
+        else shareAuthorized(note);
+    }
+
+    private void shareAuthorized(NotesStore.Note note) {
+        if (!canExport(note)) return;
         if (note.protectedNote()) {
             confirm(t(R.string.ui_share_unencrypted),t(R.string.ui_share_private_detail),t(R.string.ui_share_note),
                 () -> sendNote(note));
@@ -2329,6 +2488,13 @@ public final class MainActivity extends FragmentActivity {
     }
 
     private void saveNote(NotesStore.Note note,NoteFormat format) {
+        if (!canExport(note)) return;
+        if (backupEncrypted()) authorize(t(R.string.ui_save_as),t(R.string.ui_confirm_note_action),
+            t(R.string.ui_continue),key -> saveAuthorized(note,format));
+        else saveAuthorized(note,format);
+    }
+
+    private void saveAuthorized(NotesStore.Note note,NoteFormat format) {
         if (!canExport(note)) return;
         if (note.protectedNote()) {
             confirm(t(R.string.ui_save_without_encryption),t(R.string.ui_anyone_with_access_to_the_chosen),
@@ -2402,6 +2568,7 @@ public final class MainActivity extends FragmentActivity {
         if (editor==null) actions.add(item("box",t(R.string.ui_select_note),() -> toggleSelection(n)));
         actions.add(item("pin",n.pinned ? t(R.string.ui_unpin) : t(R.string.ui_pin),() -> mutate(Collections.singletonList(n),a -> a.pinned=!a.pinned)));
         actions.add(item("star",n.favorite ? t(R.string.ui_remove_from_favorites) : t(R.string.ui_add_to_favorites),() -> mutate(Collections.singletonList(n),a -> a.favorite=!a.favorite)));
+        if (editor==null) actions.add(item("bell",t(R.string.ui_remind_me),() -> handler.post(() -> reminderSheet(n))));
         actions.add(groupStart(item("folder",t(R.string.ui_move_to_folder),() -> move(Collections.singletonList(n)))));
         if (editor!=null) {
             actions.add(item("share",t(R.string.ui_share_note),() -> shareNote(n)));
@@ -2419,6 +2586,181 @@ public final class MainActivity extends FragmentActivity {
         }
         sheet(n.label(),actions.toArray(new Item[0]));
     }
+    private static final int REMINDER_NOTIFICATIONS=74;
+    private Boolean lastExactAccess;
+
+    private void reminderSheet(NotesStore.Note note) { new ReminderDraft(note).show(); }
+
+    private final class ReminderDraft {
+        final NotesStore.Note note;
+        final int[] repeatLabels={R.string.ui_reminder_once,R.string.ui_reminder_daily,R.string.ui_reminder_weekly,
+            R.string.ui_reminder_monthly,R.string.ui_reminder_yearly};
+        java.time.LocalDateTime chosen;
+        int repeat, preset=-1;
+
+        ReminderDraft(NotesStore.Note note) {
+            this.note=note;
+            repeat=note.repeat;
+            long next=ReminderReceiver.next(note.reminder,note.repeat,System.currentTimeMillis());
+            if (next>0) chosen=java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(next),java.time.ZoneId.systemDefault());
+            else { chosen=java.time.LocalDateTime.now().plusHours(1).withSecond(0).withNano(0); preset=0; }
+        }
+
+        void show() {
+            Dialog dialog=new Dialog(d.context);
+            LinearLayout panel=dialogPanel(t(R.string.ui_remind_me));
+            addPanelClose(panel,dialog);
+            LinearLayout date=menuRow("calendar",fullDate(reminderMillis(chosen)),"",d.text,() -> afterSheet(dialog,this::pickDate));
+            date.setBackground(d.touch(d.inset,14));
+            date.setMinimumHeight(dp(54));
+            panel.addView(date,lp(-1,-2));
+            gap(panel,10);
+
+            LinearLayout presets=d.row();
+            String[] icons={"clock","sun","week"};
+            int[] labels={R.string.ui_reminder_hour,R.string.ui_reminder_tomorrow,R.string.ui_reminder_week};
+            View[] tiles=new View[labels.length];
+            TextView dateLabel=(TextView)date.getChildAt(1);
+            for (int i=0;i<labels.length;i++) {
+                int option=i;
+                LinearLayout tile=d.column();
+                tile.setGravity(Gravity.CENTER);
+                tile.setMinimumHeight(dp(67));
+                tile.setPadding(dp(3),dp(6),dp(3),dp(6));
+                Design.Glyph icon=new Design.Glyph(d.context,icons[i],d.text);
+                icon.scale=18;
+                tile.addView(icon,lp(dp(25),dp(25)));
+                TextView label=d.label(t(labels[i]),12,d.text,Design.MEDIUM);
+                label.setGravity(Gravity.CENTER);
+                tile.addView(label,lp(-1,-2));
+                tile.setFocusable(true);
+                d.press(tile,.98f);
+                tiles[i]=tile;
+                presetStyle(tile,preset==i);
+                tile.setOnClickListener(view -> {
+                    haptic(tile);
+                    java.time.LocalDateTime now=java.time.LocalDateTime.now();
+                    chosen=(option==0 ? now.plusHours(1) : option==1 ? now.toLocalDate().plusDays(1).atTime(9,0)
+                        : now.plusWeeks(1)).withSecond(0).withNano(0);
+                    preset=option;
+                    dateLabel.setText(fullDate(reminderMillis(chosen)));
+                    for (int j=0;j<tiles.length;j++) presetStyle(tiles[j],j==option);
+                });
+                LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,-2,1);
+                if (i>0) cell.setMarginStart(dp(6));
+                presets.addView(tile,cell);
+            }
+            panel.addView(presets,lp(-1,-2));
+            gap(panel,8);
+            panel.addView(menuRow("repeat",t(R.string.ui_reminder_repeat),t(repeatLabels[repeat]),d.text,
+                () -> afterSheet(dialog,this::pickRepeat)),lp(-1,-2));
+            TextView error=d.label("",13,d.danger,Design.MEDIUM);
+            error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            error.setVisibility(View.GONE);
+            panel.addView(error,lp(-1,-2));
+            gap(panel,8);
+            panel.addView(primaryAction(t(R.string.ui_save),() -> {
+                if (!chosen.isAfter(java.time.LocalDateTime.now())) {
+                    error.setText(t(R.string.ui_reminder_past));
+                    error.setVisibility(View.VISIBLE);
+                    return;
+                }
+                dialog.dismiss();
+                updateReminder(note,chosen.toString(),repeat);
+            }),lp(-1,-2));
+            if (!note.reminder.isEmpty()) panel.addView(sheetRow(danger("trash",t(R.string.ui_reminder_remove),null),() -> {
+                dialog.dismiss();
+                updateReminder(note,"",0);
+            }),lp(-1,-2));
+            showDialog(dialog,scrollPanel(panel),false);
+        }
+
+        private void pickDate() {
+            Dialog dialog=new Dialog(d.context);
+            LinearLayout panel=dialogPanel(t(R.string.ui_reminder_custom));
+            addPanelClose(panel,dialog);
+            DatePicker picker=(DatePicker)LayoutInflater.from(d.context).inflate(R.layout.reminder_date,panel,false);
+            picker.init(chosen.getYear(),chosen.getMonthValue()-1,chosen.getDayOfMonth(),null);
+            panel.addView(picker,lp(-1,-2));
+            panel.addView(primaryAction(t(R.string.ui_continue),() -> {
+                picker.clearFocus();
+                java.time.LocalDate day=java.time.LocalDate.of(picker.getYear(),picker.getMonth()+1,picker.getDayOfMonth());
+                afterSheet(dialog,() -> pickTime(day));
+            }),lp(-1,-2));
+            showDialog(dialog,scrollPanel(panel),false);
+        }
+
+        private void pickTime(java.time.LocalDate day) {
+            Dialog dialog=new Dialog(d.context);
+            LinearLayout panel=dialogPanel(t(R.string.ui_reminder_custom));
+            addPanelClose(panel,dialog);
+            TimePicker clock=(TimePicker)LayoutInflater.from(d.context).inflate(R.layout.reminder_time,panel,false);
+            clock.setIs24HourView(android.text.format.DateFormat.is24HourFormat(MainActivity.this));
+            clock.setHour(chosen.getHour());
+            clock.setMinute(chosen.getMinute());
+            panel.addView(clock,lp(-1,-2));
+            panel.addView(primaryAction(t(R.string.ui_continue),() -> {
+                clock.clearFocus();
+                chosen=day.atTime(clock.getHour(),clock.getMinute());
+                preset=-1;
+                afterSheet(dialog,this::show);
+            }),lp(-1,-2));
+            showDialog(dialog,scrollPanel(panel),false);
+        }
+
+        private void pickRepeat() {
+            Item[] choices=new Item[repeatLabels.length];
+            for (int i=0;i<choices.length;i++) {
+                int option=i;
+                choices[i]=choice(t(repeatLabels[i]),repeat==i,() -> {
+                    repeat=option;
+                    handler.post(this::show);
+                });
+            }
+            sheet(t(R.string.ui_reminder_repeat),choices);
+        }
+    }
+
+    private long reminderMillis(java.time.LocalDateTime date) {
+        return date.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+    }
+
+    private void presetStyle(View tile,boolean selected) {
+        tile.setSelected(selected);
+        tile.setBackground(d.touch(selected ? d.selection : d.inset,13));
+        tile.setAlpha(selected ? 1f : .84f);
+    }
+
+    private void updateReminder(NotesStore.Note note,String at,int repeat) {
+        if (!mutate(Collections.singletonList(note),n -> { n.reminder=at; n.repeat=repeat; })) return;
+        ReminderReceiver.cancel(this,note.id);
+        if (at.isEmpty()) return;
+        ReminderReceiver.schedule(this,note);
+        if (Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                !=android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                !getPreferences(MODE_PRIVATE).getBoolean("askedReminders",false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("askedReminders",true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},REMINDER_NOTIFICATIONS);
+        } else if (!ReminderReceiver.permitted(this)) message(t(R.string.ui_reminder_permission));
+        else offerExactReminders();
+    }
+
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants) {
+        super.onRequestPermissionsResult(request,permissions,grants);
+        if (request!=REMINDER_NOTIFICATIONS) return;
+        if (ReminderReceiver.permitted(this)) handler.post(this::offerExactReminders);
+        else message(t(R.string.ui_reminder_permission));
+    }
+
+    private void offerExactReminders() {
+        if (Build.VERSION.SDK_INT<31 || ReminderReceiver.exactAvailable(this) || isFinishing() || isDestroyed()) return;
+        confirm(t(R.string.ui_reminder_exact_title),t(R.string.ui_reminder_exact_detail),t(R.string.ui_reminder_exact_open),() -> {
+            Intent request=new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:"+getPackageName()));
+            try { startActivity(request); }
+            catch (ActivityNotFoundException | SecurityException unavailable) { message(t(R.string.ui_reminder_approximate)); }
+        });
+    }
+
     private void listActions() {
         sheet(t(R.string.ui_note_list),item("list",t(R.string.ui_sort),this::sorting),
             item("box",t(R.string.ui_select_notes),this::startSelection));
@@ -2505,7 +2847,7 @@ public final class MainActivity extends FragmentActivity {
         for (String id:ids) if (pendingWrites.contains(id)) return;
         List<NotesStore.Note> moved=store.moveToTrash(ids,key);
         if (moved.isEmpty()) return;
-        moved.forEach(this::replaceRow);
+        moved.forEach(row -> { replaceRow(row); ReminderReceiver.cancel(this,row.id); });
         if (!selecting) saveListPosition(); else resetList();
         selecting=false;
         selected.clear();
@@ -2552,29 +2894,40 @@ public final class MainActivity extends FragmentActivity {
     private void deleteForever(List<NotesStore.Note> targets,boolean allTrash) {
         confirm(allTrash ? t(R.string.ui_empty_trash_2) : targets.size()==1 ? t(R.string.ui_delete_this_note_permanently) : t(R.string.ui_delete_selected_notes_permanently),
             (allTrash ? noteCount(targets.size())+t(R.string.ui_in_trash) : "")+t(R.string.ui_deleted_notes_and_attachments_can_t),t(R.string.ui_delete),() -> {
-                try {
-                    store.remove(targets);
-                    ArrayList<NotesStore.Attachment> unused=new ArrayList<>();
-                    ArrayList<String> protectedUnused=new ArrayList<>();
-                    for (NotesStore.Note note : targets) {
-                        notes.removeIf(row -> row.id.equals(note.id));
-                        persisted.remove(note.id);
-                        selected.remove(note.id);
-                        if (note.protectedNote()) {
-                            protectedUnused.addAll(note.encryptedFiles);
-                            for (NotesStore.Attachment a:note.attachments) protectedUnused.add(a.id);
-                            pendingProtected.remove(note.id);
-                        } else unused.addAll(note.attachments);
-                    }
-                    if (selecting && selected.isEmpty()) selecting=false;
-                    if (editorKey!=null) resetProtectedEditor(true);
-                    else if (editor!=null) { hideKeyboard(); editor=null; showHome(true); }
-                    else showHome(true);
-                    cleanAttachments(unused);
-                    if (!protectedUnused.isEmpty()) IO.execute(() -> store.cleanEncrypted(protectedUnused));
-                    message(t(R.string.ui_deleted));
-                } catch (RuntimeException e) { failure(t(R.string.ui_couldn_t_delete_the_notes),e); }
+                if (targets.stream().anyMatch(NotesStore.Note::protectedNote))
+                    authorize(t(R.string.ui_delete_permanently),t(R.string.ui_confirm_your_shared_notes_password),
+                        t(R.string.ui_delete),key -> removeNotes(targets,key.clone()));
+                else removeNotes(targets,null);
             });
+    }
+
+    private void removeNotes(List<NotesStore.Note> targets,byte[] key) {
+        if (busy) { Vault.forget(key); return; }
+        background(t(R.string.ui_delete),() -> {
+            try { store.remove(targets,key); return null; }
+            finally { Vault.forget(key); }
+        },ignored -> {
+            ArrayList<NotesStore.Attachment> unused=new ArrayList<>();
+            ArrayList<String> protectedUnused=new ArrayList<>();
+            for (NotesStore.Note note : targets) {
+                ReminderReceiver.cancel(this,note.id);
+                notes.removeIf(row -> row.id.equals(note.id));
+                persisted.remove(note.id);
+                selected.remove(note.id);
+                if (note.protectedNote()) {
+                    protectedUnused.addAll(note.encryptedFiles);
+                    for (NotesStore.Attachment a:note.attachments) protectedUnused.add(a.id);
+                    pendingProtected.remove(note.id);
+                } else unused.addAll(note.attachments);
+            }
+            if (selecting && selected.isEmpty()) selecting=false;
+            if (editorKey!=null) resetProtectedEditor(true);
+            else if (editor!=null) { hideKeyboard(); editor=null; showHome(true); }
+            else showHome(true);
+            cleanAttachments(unused);
+            if (!protectedUnused.isEmpty()) IO.execute(() -> store.cleanEncrypted(protectedUnused));
+            message(t(R.string.ui_deleted));
+        },error -> failure(t(R.string.ui_couldn_t_delete_the_notes),error));
     }
 
     private void settings(boolean animate) {
@@ -2649,16 +3002,24 @@ public final class MainActivity extends FragmentActivity {
             setting(security,"fingerprint",0xff9099ae,t(R.string.ui_biometrics),t(status),this::settingsBiometric);
         }
         LinearLayout data=settingGroup(content,t(R.string.ui_data));
-        setting(data,"share",0xff7397d0,t(R.string.ui_export_all_notes),"",() -> confirm(t(R.string.ui_export_notes),
-            t(R.string.ui_the_zip_includes_markdown_and_attachments),
-            t(R.string.ui_export),() -> document(EXPORT,"application/zip",getString(R.string.export_filename))));
-        setting(data,"archive",0xff78b690,t(R.string.ui_create_backup),"",() -> document(SAVE_BACKUP,"application/zip",getString(R.string.backup_filename)));
+        setting(data,"share",0xff7397d0,t(R.string.ui_export_all_notes),"",this::massExport);
+        setting(data,"archive",0xff78b690,t(R.string.ui_create_backup),"",() -> document(SAVE_BACKUP,backupEncrypted() ? "application/octet-stream" : "application/zip",
+            backupEncrypted() ? "Graphite-backup.gfb" : getString(R.string.backup_filename)));
         setting(data,"archive",0xff78b690,t(R.string.ui_automatic_backup),"",() -> openScreen("backup"));
+        boolean encrypted=backupEncrypted();
+        setting(data,"lock",0xff9099ae,t(R.string.ui_encrypt_backups),t(encrypted ? R.string.ui_encryption_on : R.string.ui_encryption_off),() -> {
+            if (encrypted) configureBackupEncryption(false);
+            else confirm(t(R.string.ui_encrypt_backups),t(R.string.ui_encrypt_description),t(R.string.ui_continue),
+                () -> configureBackupEncryption(true));
+        });
+        setting(data,"download",0xff78b690,t(R.string.ui_import_notes),"",() -> sheet(t(R.string.ui_import_notes),
+            choice(t(R.string.ui_import_file),false,() -> document(IMPORT_NOTES,"*/*",null)),
+            choice(t(R.string.ui_import_folder),false,this::pickImportTree)));
         setting(data,"undo",0xffca9d72,t(R.string.ui_restore_from_backup),"",() -> sheet(t(R.string.ui_restore_from_backup),
             item("archive",t(R.string.ui_from_zip_file),() -> document(RESTORE_BACKUP,"*/*",null)),
             item("folder",t(R.string.ui_from_automatic_backup_folder),() -> pickBackupTree(RESTORE_TREE))));
         LinearLayout info=settingGroup(content,t(R.string.ui_about));
-        setting(info,"note",0xffa0a0b0,getString(R.string.app_name_in_app),t(R.string.ui_version)+versionName(),this::about);
+        setting(info,"note",0xffa0a0b0,getString(R.string.launcher_name),t(R.string.ui_version)+versionName(),this::about);
         if (animate && d.animate()) {
             page.setAlpha(.78f);
             page.setTranslationY(dp(18));
@@ -2881,7 +3242,17 @@ public final class MainActivity extends FragmentActivity {
         String status=preferences.getString("status","");
         long checked=preferences.getLong("checkedAt",0);
         gap(page,18);
-        policySection(page,t(R.string.ui_last_successful_backup),last==0 ? t(R.string.ui_no_backup_yet) : fullDate(last));
+        if (last>0 && preferences.getString("commit","").startsWith("secure-")) {
+            LinearLayout row=d.row();
+            Design.Glyph lock=new Design.Glyph(d.context,"lock",d.muted);
+            lock.scale=15;
+            row.addView(lock,lp(dp(27),dp(28)));
+            TextView entry=d.label(t(R.string.ui_last_successful_backup)+"\n"+fullDate(last),14,d.muted,Design.SANS);
+            entry.setPadding(dp(5),dp(8),dp(8),dp(8));
+            row.addView(entry,new LinearLayout.LayoutParams(0,-2,1));
+            row.setPadding(dp(8),0,dp(8),0);
+            settingSurface(page).addView(row,lp(-1,-2));
+        } else policySection(page,t(R.string.ui_last_successful_backup),last==0 ? t(R.string.ui_no_backup_yet) : fullDate(last));
         if (status.equals("current") && checked>0)
             policySection(page,t(R.string.ui_backup_current),fullDate(checked));
         if (status.equals("permission")) policySection(page,t(R.string.ui_folder_access_lost),t(R.string.ui_choose_the_backup_folder_again));
@@ -3065,7 +3436,7 @@ public final class MainActivity extends FragmentActivity {
         row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
         if (!trailing.isEmpty()) {
             TextView tail=d.label(trailing,13,d.muted,Design.SANS);
-            tail.setMaxLines(2); tail.setMaxWidth(dp(Math.min(142,getResources().getConfiguration().screenWidthDp/3))); tail.setGravity(Gravity.END);
+            tail.setMaxLines(2); tail.setMaxWidth(dp(Math.min(112,getResources().getConfiguration().screenWidthDp/4))); tail.setGravity(Gravity.END);
             row.addView(tail,lp(-2,-2));
         }
         row.setFocusable(true);
@@ -3073,10 +3444,10 @@ public final class MainActivity extends FragmentActivity {
         row.setOnClickListener(v -> action.run());
         return row;
     }
-    void sheet(String title,Item... items) {
+    Dialog sheet(String title,Item... items) {
         Dialog dialog=new Dialog(d.context);
         LinearLayout panel=d.column();
-        panel.setBackground(d.surface(23,false));
+        panel.setBackground(new GlassSurface(d.dark,false,false,dp(23),dp(1),true));
         panel.setPadding(dp(9),dp(4),dp(9),dp(8));
         LinearLayout head=d.row();
         head.setPadding(dp(7),0,0,0);
@@ -3115,24 +3486,56 @@ public final class MainActivity extends FragmentActivity {
         panel.addView(scroll,lp(-1,-2));
         dialog.setCanceledOnTouchOutside(true);
         presentBottom(dialog,panel);
+        return dialog;
     }
 
-    private void presentBottom(Dialog dialog,LinearLayout panel) {
+    private void presentBottom(Dialog dialog,View panel) { presentBottom(dialog,panel,false); }
+
+    private void presentBottom(Dialog dialog,View panel,boolean ime) {
         if (editorKey!=null) keepPrivate(dialog);
-        FrameLayout padding=new FrameLayout(this);
+        FrameLayout padding=new FrameLayout(d.context);
         padding.addView(panel,new FrameLayout.LayoutParams(-1,-2));
         padding.setPadding(0,0,0,dp(12));
         dialog.setContentView(padding);
         Window win=dialog.getWindow();
-        if (win != null) {
+        if (win!=null) {
             win.setBackgroundDrawableResource(android.R.color.transparent);
             win.setGravity(Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
             win.setDimAmount(d.dark ? .41f : .27f);
             win.setWindowAnimations(d.animate() ? R.style.NotesSlide : 0);
-            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
+                (ime ? WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE : 0));
         }
         dialog.show();
-        if (win != null) win.setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(26),dp(418)),-2);
+        if (win!=null) win.setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(26),dp(418)),-2);
+    }
+
+    private void afterSheet(Dialog dialog,Runnable next) {
+        dialog.dismiss();
+        handler.post(next);
+    }
+
+    private ScrollView scrollPanel(View panel) {
+        ScrollView scroll=new ScrollView(d.context);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(panel,new ScrollView.LayoutParams(-1,-2));
+        return scroll;
+    }
+
+    private TextView primaryAction(String title,Runnable action) {
+        TextView button=d.action(title,action);
+        button.setTextColor(d.onAccent);
+        button.setBackground(d.touch(d.accent,13));
+        return button;
+    }
+
+    private void addPanelClose(LinearLayout panel,Dialog dialog) {
+        View heading=panel.getChildAt(0);
+        panel.removeView(heading);
+        LinearLayout header=d.row();
+        header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+        header.addView(d.button("close",t(R.string.ui_close_menu),d.muted,dialog::dismiss),lp(dp(46),dp(46)));
+        panel.addView(header,0,lp(-1,-2));
     }
 
     private LinearLayout sheetRow(Item item,Runnable action) {
@@ -3155,7 +3558,7 @@ public final class MainActivity extends FragmentActivity {
             row.addView(marker,lp(dp(32),dp(36)));
         }
         row.setSelected(item.checked);
-        row.setBackground(d.touch(item.checked ? d.inset : Color.TRANSPARENT,11));
+        row.setBackground(d.touch(item.checked ? (d.dark ? 0xff414147 : 0xffd8d8e0) : Color.TRANSPARENT,11));
         row.setFocusable(true);
         d.press(row,.982f);
         row.setOnClickListener(v -> { haptic(v); action.run(); });
@@ -3185,26 +3588,15 @@ public final class MainActivity extends FragmentActivity {
     }
     private LinearLayout dialogPanel(String title) {
         LinearLayout panel=d.column(); panel.setPadding(dp(20),dp(20),dp(20),dp(9));
-        panel.setBackground(d.surface(23,false));
+        panel.setBackground(new GlassSurface(d.dark,false,false,dp(23),dp(1),true));
         TextView heading=d.heading(title,22,d.text);
+        heading.setAccessibilityHeading(true);
         heading.setMaxLines(3); heading.setEllipsize(TextUtils.TruncateAt.END);
         panel.addView(heading,lp(-1,-2)); gap(panel,14);
         return panel;
     }
-    private void showDialog(Dialog dialog,View panel,boolean ime) {
-        if (editorKey!=null) keepPrivate(dialog);
-        dialog.setContentView(panel);
-        Window win=dialog.getWindow();
-        if (win != null) {
-            win.setBackgroundDrawableResource(android.R.color.transparent);
-            win.setDimAmount(d.dark ? .50f : .31f);
-            win.setWindowAnimations(d.animate() ? R.style.NotesDialog : 0);
-            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
-                (ime ? WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE : 0));
-        }
-        dialog.show();
-        if (win != null) win.setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(36),dp(450)),-2);
-    }
+    private void showDialog(Dialog dialog,View panel,boolean ime) { presentBottom(dialog,panel,ime); }
+
     private void confirm(String title,String detail,String label,Runnable action) {
         Dialog dialog=new Dialog(d.context); LinearLayout panel=dialogPanel(title);
         TextView text=d.label(detail,15,d.muted,Design.SANS); text.setLineSpacing(dp(3),1);
@@ -3213,7 +3605,7 @@ public final class MainActivity extends FragmentActivity {
         TextView cancel=d.action(t(R.string.ui_cancel),dialog::dismiss);
         cancel.setBackground(d.touch(d.inset,13));
         actions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));
-        TextView approval=d.action(label,() -> { dialog.dismiss(); action.run(); });
+        TextView approval=d.action(label,() -> afterSheet(dialog,action));
         boolean destructive=label.equals(t(R.string.ui_delete)) || label.equals(t(R.string.ui_remove));
         approval.setTextColor(destructive ? d.danger : d.onAccent);
         approval.setBackground(d.touch(destructive ? (d.dark ? 0xff39282b : 0xfff7e8e9) : d.accent,13));
@@ -3263,7 +3655,7 @@ public final class MainActivity extends FragmentActivity {
     @Override public void onBackPressed() {
         if (biometricPrompt!=null) { cancelBiometric(); return; }
         if (busy) return;
-        if (editor != null) { closeEditor(); return; }
+        if (editor != null) { if (!editor.dismissFind()) closeEditor(); return; }
         if (selecting) { exitSelection(); return; }
         if (!screen.isEmpty()) { leaveSettingsPage(); return; }
         if (!section.isEmpty()) { leaveSection(); return; }
@@ -3436,7 +3828,7 @@ public final class MainActivity extends FragmentActivity {
         });
     }
 
-    String webUrl(String value) {
+    static String webUrl(String value) {
         Uri url=Uri.parse(value.trim());
         return ("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme())) &&
             url.getHost()!=null && !url.getHost().isEmpty() && !value.trim().matches(".*\\s.*") ? url.toString() : null;
@@ -3452,6 +3844,10 @@ public final class MainActivity extends FragmentActivity {
         picker.addCategory(Intent.CATEGORY_OPENABLE);
         picker.setType(mime);
         if (filename != null) picker.putExtra(Intent.EXTRA_TITLE,filename);
+        if (request==IMPORT_NOTES) {
+            picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+            picker.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"text/*","application/zip","application/octet-stream"});
+        }
         try { startActivityForResult(picker,request); return true; }
         catch (ActivityNotFoundException e) { message(t(R.string.ui_android_s_file_picker_is_unavailable)); return false; }
     }
@@ -3509,6 +3905,30 @@ public final class MainActivity extends FragmentActivity {
             else if (pending!=null) pending.clear();
             return;
         }
+        if (request==IMPORT_TREE) {
+            if (result==RESULT_OK && data!=null && data.getData()!=null)
+                importNotes(Collections.singletonList(data.getData()),true);
+            return;
+        }
+        if (request==IMPORT_NOTES) {
+            if (result==RESULT_OK && data!=null) {
+                ArrayList<Uri> paths=new ArrayList<>();
+                if (data.getClipData()!=null)
+                    for (int i=0;i<data.getClipData().getItemCount();i++) paths.add(data.getClipData().getItemAt(i).getUri());
+                else if (data.getData()!=null) paths.add(data.getData());
+                if (!paths.isEmpty()) importNotes(paths,false);
+            }
+            return;
+        }
+        if (request==EXPORT) {
+            byte[] key=exportKey;
+            boolean approved=exportApproved;
+            exportKey=null;
+            exportApproved=false;
+            if (result==RESULT_OK && approved && data!=null && data.getData()!=null) saveArchive(data.getData(),false,key);
+            else Vault.forget(key);
+            return;
+        }
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri=data.getData();
         if (request==BACKUP_TREE) {
@@ -3552,24 +3972,43 @@ public final class MainActivity extends FragmentActivity {
                 if (saved) message(t(R.string.ui_attachment_added));
             });
         } else if (request==SAVE_BACKUP) {
-            saveArchive(uri,true);
+            saveArchive(uri,true,null);
         } else if (request==RESTORE_BACKUP) {
             confirm(t(R.string.ui_restore_from_backup_2),t(R.string.ui_notes_from_this_backup_will_be),t(R.string.ui_restore),
                 () -> restoreLibrary(uri,null,null));
-        } else if (request==EXPORT) {
-            saveArchive(uri,false);
         }
     }
 
-    private void saveArchive(Uri uri,boolean backup) {
+    private void pickImportTree() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),IMPORT_TREE);
+        } catch (ActivityNotFoundException error) {
+            message(t(R.string.ui_android_s_file_picker_is_unavailable));
+        }
+    }
+
+    private void importNotes(List<Uri> sources,boolean tree) {
+        archiveOperation(t(R.string.ui_import_notes),
+            progress -> NotesImport.read(getContentResolver(),sources,tree,getCacheDir(),store,progress),result -> {
+                load();
+                showHome(false);
+                message(t(R.string.ui_import_done,result));
+            },error -> {
+                if (error instanceof java.util.concurrent.CancellationException) message(t(R.string.ui_restore_canceled));
+                else failure(t(R.string.ui_import_failed),error);
+            });
+    }
+
+    private void saveArchive(Uri uri,boolean backup,byte[] key) {
+        if (busy) { Vault.forget(key); return; }
         archiveOperation(backup ? t(R.string.ui_creating_backup) : t(R.string.ui_export_notes),progress -> {
             try (OutputStream out=progress.output(output(uri))) {
-                if (backup) { store.writeBackup(out,progress); return 0; }
-                return store.writeExport(out,progress);
+                if (backup) { BackupCipher.write(store,out,store.option(BackupCipher.OPTION,""),progress); return 0; }
+                return store.writeExport(out,key,progress);
             } catch (Exception error) {
                 discardDocument(uri);
                 throw error;
-            }
+            } finally { Vault.forget(key); }
         },value -> {
             if (backup) message(t(R.string.ui_backup_saved));
             else message((Integer)value==0 ? t(R.string.ui_notes_exported) : t(R.string.ui_export_complete_protected_notes_were_skipped));

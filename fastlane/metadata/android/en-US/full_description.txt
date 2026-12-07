@@ -1,4 +1,4 @@
-Notes is a free, open-source app by Webforgelabs for ideas, lists, and personal writing. Write and organize notes without an account or an internet connection.
+Graphite Flow is a free, open-source app by Webforgelabs for ideas, lists, and personal writing. Write and organize notes without an account or an internet connection.
 
 Format text and make checklists. Organize your library with folders and tags, find notes with search, and pin or favorite important entries. Choose a list, gallery, or preview gallery and use a light or dark theme.
 

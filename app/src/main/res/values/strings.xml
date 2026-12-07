@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools" tools:locale="en">
-    <string name="app_name" translatable="false">"Notes"</string>
+    <string name="app_name" translatable="false">"Graphite Flow"</string>
+    <string name="launcher_name" translatable="false">Graphite</string>
     <string name="app_name_in_app" translatable="false">@string/app_name</string>
-    <string name="backup_filename">"Notes-backup.zip"</string>
-    <string name="export_filename">"Notes-export.zip"</string>
+    <string name="backup_filename">"Graphite-backup.zip"</string>
+    <string name="export_filename">"Graphite-export.zip"</string>
     <string name="ui_delete_named">"Delete “%1$s”?"</string>
     <string name="ui_language">"Language"</string>
     <string name="ui_language_system">"System default"</string>
@@ -54,7 +55,7 @@
     <string name="ui_add_tag">"Add tag"</string>
     <string name="ui_all_tags">"All tags"</string>
     <string name="ui_storage_unavailable">"Storage unavailable"</string>
-    <string name="ui_notes_couldn_t_open_its_local">"Notes couldn’t open its local data."</string>
+    <string name="ui_notes_couldn_t_open_its_local">"Graphite Flow couldn’t open its local data."</string>
     <string name="ui_close">"Close"</string>
     <string name="ui_search">"Search"</string>
     <string name="ui_collections">"Collections"</string>
@@ -145,7 +146,7 @@
     <string name="ui_couldn_t_turn_on_biometrics">"Couldn’t turn on biometrics"</string>
     <string name="ui_finishing_protection">"Finishing protection…"</string>
     <string name="ui_note_locked">"Note locked"</string>
-    <string name="ui_the_note_is_encrypted_storage_cleanup">"The note is encrypted. Storage cleanup will retry the next time you open Notes."</string>
+    <string name="ui_the_note_is_encrypted_storage_cleanup">"The note is encrypted. Storage cleanup will retry the next time you open Graphite Flow."</string>
     <string name="ui_lock_note">"Lock note"</string>
     <string name="ui_confirm_to_protect_this_note">"Confirm to protect this note."</string>
     <string name="ui_lock">"Lock"</string>
@@ -183,7 +184,7 @@
     <string name="ui_added">"Added · "</string>
     <string name="ui_restore_canceled">"Restore canceled"</string>
     <string name="ui_protected_backup">"Protected backup"</string>
-    <string name="ui_enter_the_backup_password_and_your">"Enter the backup password and your current Notes password. Restored notes will be protected with your current password."</string>
+    <string name="ui_enter_the_backup_password_and_your">"Enter the backup password and your current Graphite Flow password. Restored notes will be protected with your current password."</string>
     <string name="ui_enter_the_password_in_use_when">"Enter the password in use when the backup was made."</string>
     <string name="ui_restore">"Restore"</string>
     <string name="ui_backup_password">"Backup password"</string>
@@ -260,12 +261,10 @@
     <string name="ui_data">"Data"</string>
     <string name="ui_export_all_notes">"Export all notes"</string>
     <string name="ui_export_notes">"Export notes"</string>
-    <string name="ui_the_zip_includes_markdown_and_attachments">"The ZIP includes Markdown and attachments. Locked notes and Trash are excluded."</string>
-    <string name="ui_export">"Export"</string>
     <string name="ui_create_backup">"Create backup"</string>
     <string name="ui_automatic_backup">"Automatic backup"</string>
     <string name="ui_restore_from_backup">"Restore from backup"</string>
-    <string name="ui_from_zip_file">"From ZIP file"</string>
+    <string name="ui_from_zip_file">"From backup file"</string>
     <string name="ui_from_automatic_backup_folder">"From automatic backup folder"</string>
     <string name="ui_about">"About"</string>
     <string name="ui_version">"Version "</string>
@@ -280,15 +279,15 @@
     <string name="ui_third_party_licenses">"Third-party licenses"</string>
     <string name="ui_free_open_source_offline_first">"Free · Open source · Offline-first"</string>
     <string name="ui_webforgelabs_updated_november_27_2026">"Webforgelabs · Updated November 27, 2026"</string>
-    <string name="ui_this_policy_explains_how_notes_stores">"This policy explains how Notes stores and handles your data. You decide what to write, where to save copies, and when to delete them."</string>
+    <string name="ui_this_policy_explains_how_notes_stores">"This policy explains how Graphite Flow stores and handles your data. You decide what to write, where to save copies, and when to delete them."</string>
     <string name="ui_data_and_storage">"Data and storage"</string>
-    <string name="ui_notes_folders_tags_attachments_dates_and">"Notes, folders, tags, attachments, dates, and settings are kept in Android’s private app storage. You don’t need to register or create an account. Notes has no ads, analytics, telemetry, or Webforgelabs servers that receive your notes."</string>
+    <string name="ui_notes_folders_tags_attachments_dates_and">"Notes, folders, tags, attachments, dates, and settings are kept in Android’s private app storage. You don’t need to register or create an account. Graphite Flow has no ads, analytics, telemetry, or Webforgelabs servers that receive your notes."</string>
     <string name="ui_password_and_biometrics">"Password and biometrics"</string>
-    <string name="ui_for_protected_notes_notes_encrypts_titles">"For protected notes, Notes encrypts titles, text, formatting, tags, and attachments. Folder names, status, and dates may remain visible. Notes does not encrypt ordinary notes. Android verifies fingerprints and safeguards the biometric key. Notes does not receive fingerprint samples. Setting up biometrics requires the shared password."</string>
+    <string name="ui_for_protected_notes_notes_encrypts_titles">"For protected notes, Graphite Flow encrypts titles, text, formatting, tags, and attachments. Folder names, status, and dates may remain visible. Graphite Flow does not encrypt ordinary notes. Android verifies fingerprints and safeguards the biometric key. Graphite Flow does not receive fingerprint samples. Setting up biometrics requires the shared password."</string>
     <string name="ui_android_permissions">"Android permissions"</string>
-    <string name="ui_notes_uses_android_s_biometric_permission">"Notes uses Android’s biometric permission to verify your identity. Its boot permission keeps the Trash cleanup schedule in place after a restart. Android lets you choose specific files and folders. Notes requires neither internet permission nor broad access to device storage."</string>
+    <string name="ui_notes_uses_android_s_biometric_permission">"Graphite Flow uses Android’s biometric permission to verify your identity. Its boot permission restores scheduled reminders and Trash cleanup after a restart. Reminders use Android notifications. Android lets you choose specific files and folders. Graphite Flow requires neither internet permission nor broad access to device storage."</string>
     <string name="ui_backups">"Backups"</string>
-    <string name="ui_manual_backup_creates_a_zip_in">"Manual backup creates a ZIP in the location you choose. Automatic backup is off by default. You choose its location and interval. Notes schedules the first copy as soon as you select a folder. The Android folder picker only shows providers that support folder access. A local folder works offline. A compatible cloud provider may transfer data under its own terms. A successful save to the folder does not confirm a cloud upload. Revoking access in Android prevents Notes from using that folder."</string>
+    <string name="ui_manual_backup_creates_a_zip_in">"A manual backup is saved in the location you choose. You can encrypt new backups with your shared password. Automatic backup is off by default. You choose its location and interval. Graphite Flow schedules the first copy as soon as you select a folder. The Android folder picker only shows providers that support folder access. A local folder works offline. A compatible cloud provider may transfer data under its own terms. A successful save to the folder does not confirm a cloud upload. Revoking access in Android prevents Graphite Flow from using that folder."</string>
     <string name="ui_export_and_restore">"Export and restore"</string>
     <string name="ui_anyone_with_access_to_the_location">"Anyone with access to the location can read ordinary exported files. Protected notes stay encrypted in backups. You need the backup’s password to restore protected notes. Biometric data does not transfer to another device. Library Markdown export excludes protected notes and Trash. Saving an unlocked protected note as an ordinary file requires confirmation."</string>
     <string name="ui_deletion_and_external_access">"Deletion and external access"</string>
@@ -297,7 +296,7 @@
     <string name="ui_version_3_agpl_3_0_only">"Version 3 · AGPL-3.0-only. You can use, study, modify, and share the program under the terms of the license. The original text is shown below."</string>
     <string name="ui_couldn_t_open_the_license_text">"Couldn’t open the license text"</string>
     <string name="ui_back_up_to_a_folder_you">"Back up to a folder you choose"</string>
-    <string name="ui_new_and_changed_data_is_saved">"Automatic backups run while you use Notes. If a backup is due while Notes is closed, it runs the next time you open the app. Protected notes remain encrypted. If you use a cloud folder, its storage provider handles uploads."</string>
+    <string name="ui_new_and_changed_data_is_saved">"Automatic backups run while you use Graphite Flow. If a backup is due while Graphite Flow is closed, it runs the next time you open the app. Protected notes remain encrypted. If you use a cloud folder, its storage provider handles uploads."</string>
     <string name="ui_backup_location">"Backup location"</string>
     <string name="ui_frequency">"Frequency"</string>
     <string name="ui_last_successful_backup">"Last successful backup"</string>
@@ -315,7 +314,7 @@
     <string name="ui_weekly">"Weekly"</string>
     <string name="ui_daily">"Daily"</string>
     <string name="ui_android_s_file_picker_is_unavailable">"Android’s file picker is unavailable"</string>
-    <string name="ui_notes_can_t_write_to_the">"Notes can’t write to the selected folder"</string>
+    <string name="ui_notes_can_t_write_to_the">"Graphite Flow can’t write to the selected folder"</string>
     <string name="ui_couldn_t_keep_access_to_the">"Couldn’t keep access to the folder"</string>
     <string name="ui_checking_folder">"Checking folder…"</string>
     <string name="ui_date_created">"Date created"</string>
@@ -338,7 +337,7 @@
     <string name="ui_no_app_can_open_this_link">"No app can open this link"</string>
     <string name="ui_couldn_t_complete_the_operation_check">"Couldn’t complete the operation. Check the file and your available storage."</string>
     <string name="ui_restore_from_an_automatic_backup">"Restore from an automatic backup?"</string>
-    <string name="ui_notes_from_this_backup_will_be">"Notes from this backup will be added to your library. Different versions will be kept separately."</string>
+    <string name="ui_notes_from_this_backup_will_be">"Notes from this backup will be added to your library. A previous local version is kept in the archive when a note is replaced."</string>
     <string name="ui_adding_attachment">"Adding attachment…"</string>
     <string name="ui_attachment">"Attachment"</string>
     <string name="ui_attachment_added">"Attachment added"</string>
@@ -374,8 +373,8 @@
         <item quantity="other">%d notes will move to Trash.</item>
     </plurals>
     <string name="ui_restore_protected_notes">"Restore protected notes"</string>
-    <string name="ui_restore_protected_backup">"Enter the password used when this backup was created. If Notes has no password on this device, it will use the backup password. You can skip this step and restore only unprotected notes."</string>
-    <string name="ui_restore_protected_current">"Enter the backup password and your current Notes password to restore protected notes. You can skip this step and restore only unprotected notes."</string>
+    <string name="ui_restore_protected_backup">"Enter the password used when this backup was created. If Graphite Flow has no password on this device, it will use the backup password. You can skip this step and restore only unprotected notes."</string>
+    <string name="ui_restore_protected_current">"Enter the backup password and your current Graphite Flow password to restore protected notes. You can skip this step and restore only unprotected notes."</string>
     <string name="ui_skip_protected">"Skip"</string>
     <string name="ui_protected_restore_skipped">"Protected notes were skipped."</string>
     <string name="ui_biometric_enrollment_required">"Set up biometric authentication in Android settings first."</string>
@@ -387,10 +386,46 @@
     <string name="ui_find_previous">"Previous match"</string>
     <string name="ui_find_next">"Next match"</string>
     <string name="ui_close_find">"Close search highlights"</string>
-    <string name="ui_find_count">"%1$d of %2$d"</string>
-    <string name="ui_find_empty">"No matches in note"</string>
+    <string name="ui_find_count">%1$d/%2$d</string>
     <string name="ui_share_note">"Share"</string>
     <string name="ui_share_unencrypted">"Share unencrypted text?"</string>
     <string name="ui_share_private_detail">"The selected app will receive a readable copy of the note text."</string>
     <string name="ui_no_share_app">"No app can share this note"</string>
+    <string name="ui_encrypt_backups">"Encrypt backups"</string>
+    <string name="ui_encrypt_description">"New backups will be protected by your shared password. You’ll need the password used at the time of backup to restore them."</string>
+    <string name="ui_backup_unlock">"Enter the password used to create this backup."</string>
+    <string name="ui_backup_invalid">"The password is incorrect or the backup is damaged."</string>
+    <string name="ui_export_everything">"Export all notes"</string>
+    <string name="ui_export_public">"Export only unprotected notes"</string>
+    <string name="ui_export_warning">"Including protected notes will save their content and attachments without encryption. Other apps may be able to read the exported files."</string>
+    <string name="ui_find_in_note">"Find in note"</string>
+    <string name="ui_import_notes">"Import notes"</string>
+    <string name="ui_import_done">"Notes imported: %1$d"</string>
+    <string name="ui_import_failed">"Couldn’t import the selected files."</string>
+    <string name="ui_remind_me">"Remind me"</string>
+    <string name="ui_reminder_remove">"Remove reminder"</string>
+    <string name="ui_reminder_hour">"In an hour"</string>
+    <string name="ui_reminder_tomorrow">"Tomorrow"</string>
+    <string name="ui_reminder_week">"In a week"</string>
+    <string name="ui_reminder_custom">"Choose date and time"</string>
+    <string name="ui_reminder_repeat">"Repeat"</string>
+    <string name="ui_reminder_once">"Doesn’t repeat"</string>
+    <string name="ui_reminder_daily">"Daily"</string>
+    <string name="ui_reminder_weekly">"Weekly"</string>
+    <string name="ui_reminder_monthly">"Monthly"</string>
+    <string name="ui_reminder_yearly">"Yearly"</string>
+    <string name="ui_reminder_generic">"Note reminder"</string>
+    <string name="ui_reminder_permission">"Enable Graphite notifications in Android settings to receive reminders."</string>
+    <string name="ui_reminder_approximate">"Android may deliver reminders a little later than scheduled."</string>
+    <string name="ui_reminder_past">"Choose a time in the future."</string>
+    <string name="ui_backup_nested">"Enter the password for the backup and the password for the protected notes inside it."</string>
+    <string name="ui_backup_protection_password">"Protected notes password"</string>
+    <string name="ui_confirm_note_action">"Confirm your identity to continue."</string>
+    <string name="ui_reminder_exact_title">"Precise reminders"</string>
+    <string name="ui_reminder_exact_detail">"Allow Alarms &amp; reminders in Android settings so Graphite can schedule reminders at the selected time. Without this access, Android may delay them."</string>
+    <string name="ui_reminder_exact_open">"Open settings"</string>
+    <string name="ui_import_file">Import file</string>
+    <string name="ui_import_folder">Import folder</string>
+    <string name="ui_encryption_on">On</string>
+    <string name="ui_encryption_off">Off</string>
 </resources>

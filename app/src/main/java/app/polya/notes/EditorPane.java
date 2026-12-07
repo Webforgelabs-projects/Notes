@@ -22,7 +22,7 @@ import java.util.regex.*;
 final class EditorPane extends LinearLayout {
     private static final Pattern MARKDOWN_PREFIX = Pattern.compile("^(#{1,3}|[-*]|>|- \\[ \\]|- \\[x\\]|[0-9]+\\.) $");
     private static final Pattern HASHTAG = Pattern.compile("(?:^|\\s)#([\\p{L}\\p{N}_/-]*)$");
-    private static final Pattern MARKDOWN_INLINE = Pattern.compile("(\\*\\*|~~|`)([^\\n]+?)\\1$");
+    private static final Pattern MARKDOWN_INLINE = Pattern.compile("(\\*\\*|~~|`|__|\\*|_)([^\\n]+?)\\1$");
     final MainActivity host;
     final Design d;
     final NotesStore.Note note;
@@ -32,7 +32,10 @@ final class EditorPane extends LinearLayout {
     final ScrollView scroll;
     private final LinearLayout assets, tagLine, formatting, suggestions;
     private final TextView date;
-    private LinearLayout findPanel;
+    private FrameLayout findPanel;
+    private final FrameLayout findViewport;
+    private EditText findInput;
+    private GlassBackdrop findBackdrop;
     private TextView findCount;
     private View findPrevious, findNext;
     private Pattern findPattern;
@@ -80,11 +83,11 @@ final class EditorPane extends LinearLayout {
         date = d.label("", 12.5f, d.muted, Design.MEDIUM);
         date.setGravity(Gravity.CENTER);
         header.addView(date, new LayoutParams(0, -2, 1f));
+        header.addView(d.button("search",t(R.string.ui_find_in_note),d.text,() -> buildFindPanel("",true)));
         header.addView(d.button("copy", t(R.string.ui_copy_all), d.text, () -> { flush(); host.copyNote(note); }));
         header.addView(d.button("more", t(R.string.ui_note_actions), d.text, () -> { flush(); host.noteActions(note); }));
         addView(header, new LayoutParams(-1, -2));
         addView(d.rule());
-        if (!find.trim().isEmpty()) buildFindPanel(find.trim());
 
         scroll = new ScrollView(host);
         scroll.setFillViewport(true);
@@ -92,6 +95,7 @@ final class EditorPane extends LinearLayout {
         scroll.setVerticalScrollBarEnabled(false);
         FrameLayout workspace = new FrameLayout(host);
         FrameLayout pageViewport=new FrameLayout(host);
+        findViewport=pageViewport;
         pageViewport.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
         workspace.addView(pageViewport,new FrameLayout.LayoutParams(-1,-1));
         addView(workspace, new LayoutParams(-1, 0, 1f));
@@ -112,6 +116,8 @@ final class EditorPane extends LinearLayout {
         title.setTypeface(Design.DISPLAY);
         title.setLineSpacing(d.dp(2), 1);
         title.setText(note.title);
+        title.setFilters(new InputFilter[]{(source,start,end,dest,dstart,dend) ->
+            internal ? null : titleFilter(source,start,end,dest,dstart,dend)});
         page.addView(title, new LayoutParams(-1, -2));
 
         body = new BodyEdit(d.context);
@@ -206,6 +212,7 @@ final class EditorPane extends LinearLayout {
             }
         }
         requestFocus();
+        if (!find.trim().isEmpty()) buildFindPanel(find.trim(),false);
         if (findPattern!=null) {
             refreshFind();
             ViewTreeObserver observer=scroll.getViewTreeObserver();
@@ -224,22 +231,110 @@ final class EditorPane extends LinearLayout {
         return Pattern.compile(Pattern.quote(query),Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     }
 
-    private void buildFindPanel(String find) {
-        findPattern=findPattern(find);
-        findPanel=d.row();
-        findPanel.setPadding(d.dp(16),0,d.dp(10),0);
-        findPanel.setBackground(d.surface(0,false));
-        findCount=d.label("",13,d.muted,Design.MEDIUM);
+    private void buildFindPanel(String find,boolean focus) {
+        if (findPanel!=null) {
+            if (focus) focusFindInput();
+            return;
+        }
+        findPanel=new FrameLayout(host);
+        findBackdrop=d.floatingSurface(findPanel,scroll,d.paper,20,false);
+        LinearLayout row=d.row();
+        row.setPadding(d.dp(6),0,d.dp(4),0);
+        Design.Glyph icon=new Design.Glyph(d.context,"search",d.muted); icon.scale=17;
+        row.addView(icon,new LayoutParams(d.dp(27),d.dp(44)));
+        findInput=new EditText(d.context);
+        findInput.setSingleLine(true);
+        findInput.setTextSize(15);
+        findInput.setTextColor(d.text);
+        findInput.setHintTextColor(d.muted);
+        findInput.setHint(t(R.string.ui_find_in_note));
+        findInput.setContentDescription(t(R.string.ui_find_in_note));
+        findInput.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        findInput.setPadding(0,0,0,0);
+        findInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        findInput.setSaveEnabled(false);
+        findInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        findInput.setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP);
+        findInput.setText(find);
+        row.addView(findInput,new LayoutParams(0,d.dp(48),1f));
+        findCount=d.label("",12,d.muted,Design.MEDIUM);
+        findCount.setSingleLine();
+        findCount.setMaxWidth(d.dp(62));
+        findCount.setEllipsize(TextUtils.TruncateAt.END);
         findCount.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        findPanel.addView(findCount,new LayoutParams(0,-2,1f));
+        row.addView(findCount,new LayoutParams(-2,-2));
         findPrevious=d.button("down",t(R.string.ui_find_previous),d.text,() -> moveHit(-1));
         findPrevious.setRotation(180);
         findNext=d.button("down",t(R.string.ui_find_next),d.text,() -> moveHit(1));
-        findPanel.addView(findPrevious,new LayoutParams(d.dp(48),d.dp(44)));
-        findPanel.addView(findNext,new LayoutParams(d.dp(48),d.dp(44)));
-        findPanel.addView(d.button("close",t(R.string.ui_close_find),d.text,this::closeFind),
-            new LayoutParams(d.dp(48),d.dp(44)));
-        addView(findPanel,new LayoutParams(-1,-2));
+        row.addView(findPrevious,new LayoutParams(d.dp(44),d.dp(48)));
+        row.addView(findNext,new LayoutParams(d.dp(44),d.dp(48)));
+        row.addView(d.button("close",t(R.string.ui_close_find),d.text,this::closeFind),
+            new LayoutParams(d.dp(44),d.dp(48)));
+        findPanel.addView(row,new FrameLayout.LayoutParams(-1,-1));
+        FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(-1,d.dp(52),Gravity.TOP);
+        params.setMargins(d.dp(12),d.dp(8),d.dp(12),0);
+        findViewport.addView(findPanel,params);
+        scroll.setPadding(0,d.dp(62),0,0);
+        findInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text,int start,int count,int after) {}
+            @Override public void onTextChanged(CharSequence text,int start,int before,int count) {
+                findPattern=text.length()==0 ? null : findPattern(text.toString());
+                activeHit=0;
+                handler.removeCallbacks(refreshFind);
+                handler.postDelayed(refreshFind,85);
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
+        findInput.setOnEditorActionListener((view,action,event) -> {
+            if (action!=EditorInfo.IME_ACTION_SEARCH) return false;
+            host.hideKeyboard();
+            if (!hits.isEmpty()) scrollToHit(true);
+            return true;
+        });
+        findPattern=find.isEmpty() ? null : findPattern(find);
+        activeHit=0;
+        refreshFind();
+        if (d.animate() && focus) {
+            findPanel.setAlpha(0f);
+            findPanel.setTranslationY(-d.dp(6));
+            findPanel.animate().alpha(1f).translationY(0).setDuration(180).setInterpolator(Design.EASE).start();
+        }
+        if (focus) focusFindInput();
+    }
+
+    private void focusFindInput() {
+        EditText input=findInput;
+        input.requestFocus();
+        input.post(() -> {
+            if (findInput==input && input.hasFocus()) host.showKeyboard(input);
+        });
+    }
+
+    static CharSequence titleFilter(CharSequence source,int start,int end,Spanned dest,int from,int to) {
+        if (start==end) return null;
+        String prefix=dest.subSequence(0,from).toString(), suffix=dest.subSequence(to,dest.length()).toString();
+        String inserted=source.subSequence(start,end).toString();
+        int limit=Math.max(200,graphemes(dest.toString()));
+        if (graphemes(prefix+inserted+suffix)<=limit) return null;
+        android.icu.text.BreakIterator boundaries=android.icu.text.BreakIterator.getCharacterInstance(Locale.ROOT);
+        boundaries.setText(inserted);
+        int cut=0, count=0;
+        while (count<limit+2) {
+            int next=boundaries.next();
+            if (next==android.icu.text.BreakIterator.DONE) break;
+            cut=next;
+            count++;
+        }
+        while (cut>0 && graphemes(prefix+inserted.substring(0,cut)+suffix)>limit) cut=boundaries.preceding(cut);
+        return source.subSequence(start,start+Math.max(0,cut));
+    }
+
+    private static int graphemes(String text) {
+        android.icu.text.BreakIterator boundaries=android.icu.text.BreakIterator.getCharacterInstance(Locale.ROOT);
+        boundaries.setText(text);
+        int count=0;
+        while (boundaries.next()!=android.icu.text.BreakIterator.DONE) count++;
+        return count;
     }
 
     private void clearHits() {
@@ -251,13 +346,24 @@ final class EditorPane extends LinearLayout {
         findPattern=null;
         handler.removeCallbacks(refreshFind);
         clearHits();
-        removeView(findPanel);
-        findPanel=null;
+        if (findPanel==null) return;
+        FrameLayout closing=findPanel;
+        if (findInput.hasFocus()) { host.hideKeyboard(); requestFocus(); }
+        findInput.getText().clearSpans();
+        findPanel=null; findInput=null; findBackdrop=null;
+        scroll.setPadding(0,0,0,0);
+        scroll.setClipToPadding(false);
+        closing.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        closing.animate().cancel();
+        if (d.animate()) closing.animate().alpha(0f).setDuration(125)
+            .withEndAction(() -> findViewport.removeView(closing)).start();
+        else findViewport.removeView(closing);
     }
 
     private void refreshFind() {
-        if (findPattern==null) return;
+        if (findPanel==null) return;
         clearHits();
+        if (findPattern==null) { updateFindCount(); return; }
         for (EditText field:new EditText[]{title,body}) {
             Matcher matcher=findPattern.matcher(field.getText());
             while (matcher.find()) hits.add(new SearchHit(field,matcher.start(),matcher.end()));
@@ -276,7 +382,7 @@ final class EditorPane extends LinearLayout {
     }
 
     private void updateFindCount() {
-        findCount.setText(hits.isEmpty() ? t(R.string.ui_find_empty) : t(R.string.ui_find_count,activeHit+1,hits.size()));
+        findCount.setText(hits.isEmpty() ? "0/0" : t(R.string.ui_find_count,activeHit+1,hits.size()));
         findPrevious.setEnabled(hits.size()>1);
         findNext.setEnabled(hits.size()>1);
         findPrevious.setAlpha(hits.size()>1 ? 1f : .45f);
@@ -304,7 +410,7 @@ final class EditorPane extends LinearLayout {
         Rect point=new Rect(0,hit.field.getTotalPaddingTop()+layout.getLineTop(layout.getLineForOffset(hit.start)),
             1,hit.field.getTotalPaddingTop()+layout.getLineTop(layout.getLineForOffset(hit.start))+1);
         scroll.offsetDescendantRectToMyCoords(hit.field,point);
-        int y=Math.max(0,point.top-scroll.getHeight()/4);
+        int y=Math.max(0,point.top-Math.max(scroll.getPaddingTop()+d.dp(8),scroll.getHeight()/4));
         if (animate && d.animate()) scroll.smoothScrollTo(0,y);
         else scroll.scrollTo(0,y);
     }
@@ -317,6 +423,8 @@ final class EditorPane extends LinearLayout {
     void discardPrivate() {
         handler.removeCallbacks(save);
         internal=true;
+        if (findInput!=null) findInput.getText().clear();
+        clearHits();
         title.getText().clear();
         body.getText().clear();
         undo.clear(); redo.clear(); typing.clear();
@@ -383,7 +491,16 @@ final class EditorPane extends LinearLayout {
 
     void moveToolsWithIme(int offset) { editorControls.setTranslationY(offset); }
 
-    void refreshGlass() { if (toolbarBackdrop!=null) toolbarBackdrop.refresh(); }
+    void refreshGlass() {
+        if (toolbarBackdrop!=null) toolbarBackdrop.refresh();
+        if (findBackdrop!=null) findBackdrop.refresh();
+    }
+
+    boolean dismissFind() {
+        if (findPanel==null) return false;
+        closeFind();
+        return true;
+    }
 
     void setKeyboard(boolean visible) {
         if (keyboard == visible) return;
@@ -469,9 +586,18 @@ final class EditorPane extends LinearLayout {
                         }
                         if (pendingBlock != null && value.charAt(end - 1) != '\n')
                             RichText.extend(value,pendingBlock,"",lineStart(value,end),end,d);
-                        if (BaseInputConnectionHelper.compositionEnd(value) < 0) markdown(value,end);
+                        if (BaseInputConnectionHelper.compositionEnd(value) < 0) {
+                            if (editCount>1) {
+                                int begin=lineStart(value,editStart), finish=lineEnd(value,end);
+                                String raw=value.subSequence(begin,finish).toString();
+                                if (raw.length()<=96_000) {
+                                    CharSequence rendered=MarkdownInput.render(raw,d,false);
+                                    if (rendered!=null) value.replace(begin,finish,rendered);
+                                }
+                            } else markdown(value,end);
+                        }
                     }
-                    RichText.decorate(value,d);
+                    RichText.decorate(value,d,lineStart(value,editStart),lineEnd(value,Math.min(value.length(),end))+1);
                 }
                 internal = false;
                 queueSave();
@@ -530,9 +656,10 @@ final class EditorPane extends LinearLayout {
         if (inline.find() && !inline.group(2).trim().isEmpty()) {
             int a = start + inline.start();
             String type = inline.group(1);
+            if (a>start && (text.charAt(a-1)=='\\' || type.startsWith("_") && Character.isLetterOrDigit(text.charAt(a-1)))) return;
             String middle = inline.group(2);
             text.replace(a,cursor,middle);
-            RichText.extend(text,type.equals("**") ? "b" : type.equals("~~") ? "s" : "code","",a,a+middle.length(),d);
+            RichText.extend(text,type.equals("**") || type.equals("__") ? "b" : type.equals("~~") ? "s" : type.equals("`") ? "code" : "i","",a,a+middle.length(),d);
         }
     }
 

@@ -145,6 +145,12 @@ final class BackupJob {
         MAIN.postDelayed(scheduled,due==0 ? 0 : Math.max(0,due-now));
     }
 
+    static void protectionChanged(Context context) {
+        prefs(context).edit().remove("revision").remove("checkedAt").remove("retryAt").remove("status")
+            .putBoolean("requested",true).apply();
+        schedule(context);
+    }
+
     static void manual(Context context) {
         if (!enabled(context) || active!=null) return;
         prefs(context).edit().putBoolean("requested",true).remove("status").apply();

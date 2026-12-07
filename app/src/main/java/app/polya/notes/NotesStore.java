@@ -39,6 +39,8 @@ final class NotesStore extends SQLiteOpenHelper {
         String id = UUID.randomUUID().toString(), title = "", body = "", folder = "";
         long created = System.currentTimeMillis(), modified = created;
         long trashedAt;
+        String reminder="";
+        int repeat;
         String trashFolderId="";
         int state, previous, cursor;
         boolean pinned, favorite;
@@ -66,6 +68,10 @@ final class NotesStore extends SQLiteOpenHelper {
                 try { row.put("trashFolderId",trashFolderId); }
                 catch (JSONException error) { throw new IllegalStateException(error); }
             }
+            if (!reminder.isEmpty()) {
+                try { row.put("reminder",reminder); row.put("repeat",repeat); }
+                catch (JSONException error) { throw new IllegalStateException(error); }
+            }
             return row;
         }
         static Note parse(JSONObject j) throws JSONException {
@@ -73,6 +79,13 @@ final class NotesStore extends SQLiteOpenHelper {
             n.id = uuid(j.getString("id"));
             n.folder = j.optString("folder"); n.created = j.getLong("created"); n.modified = j.getLong("modified");
             n.state = j.optInt("state");
+            n.reminder=n.state==TRASH ? "" : j.optString("reminder");
+            n.repeat=j.optInt("repeat");
+            if (!n.reminder.isEmpty()) {
+                if (n.reminder.length()>40 || n.repeat<0 || n.repeat>4) throw new JSONException("Invalid reminder");
+                try { java.time.LocalDateTime.parse(n.reminder); }
+                catch (java.time.DateTimeException error) { throw new JSONException("Invalid reminder"); }
+            }
             if (n.state==TRASH && j.has("trashFolderId")) n.trashFolderId=uuid(j.getString("trashFolderId"));
             n.trashedAt=n.state==TRASH ? Math.max(0,j.optLong("trashedAt")) : 0; n.previous = j.optInt("previous"); n.cursor = j.optInt("cursor");
             if (n.state < ACTIVE || n.state > TRASH || n.previous < ACTIVE || n.previous > ARCHIVE)
@@ -215,6 +228,20 @@ final class NotesStore extends SQLiteOpenHelper {
         } catch (JSONException error) { throw new IllegalStateException(error); }
     }
 
+    Note byId(String id) { return readNote(getReadableDatabase(),id); }
+
+    List<Note> reminderNotes() throws JSONException {
+        List<Note> scheduled=new ArrayList<>();
+        try (Cursor rows=noteQuery(getReadableDatabase(),
+            "SELECT payload,trashed_at FROM notes WHERE instr(payload,?)>0",new String[]{"\"reminder\":"})) {
+            while (rows.moveToNext()) {
+                Note note=readRow(rows);
+                if (!note.reminder.isEmpty() && note.state!=TRASH) scheduled.add(note);
+            }
+        }
+        return scheduled;
+    }
+
     private Cursor noteQuery(SQLiteDatabase db,String sql,String[] arguments) {
         android.database.sqlite.SQLiteCursor rows=(android.database.sqlite.SQLiteCursor)db.rawQuery(sql,arguments);
         rows.setWindow(new android.database.CursorWindow("notes",12L*1024*1024));
@@ -252,6 +279,8 @@ final class NotesStore extends SQLiteOpenHelper {
             Vault.forget(Vault.open(Vault.decode(note.sealed),key,"note:"+note.secretRef));
         }
         note.previous=note.state;
+        note.reminder="";
+        note.repeat=0;
         note.state=TRASH;
         note.trashedAt=now;
         note.trashFolderId=folderId;
@@ -316,15 +345,34 @@ final class NotesStore extends SQLiteOpenHelper {
         if (wrap==null) throw new IllegalStateException("Password missing");
         byte[] key=Vault.passwordOpen(current,wrap);
         try {
+            String backupProfile=option(BackupCipher.OPTION,"").isEmpty() ? "" : BackupCipher.configure(replacement);
             String replacementWrap=Vault.protectOnDevice(Vault.passwordWrap(replacement,key,wrap.getString("id")));
             SQLiteDatabase db=getWritableDatabase();
             db.beginTransaction();
             try {
                 optionSave(VAULT,replacementWrap);
+                optionSave(BackupCipher.OPTION,backupProfile);
                 optionSave(BiometricVault.OPTION,"");
                 db.setTransactionSuccessful();
             } finally { db.endTransaction(); }
         } finally { Vault.forget(key); }
+    }
+
+    synchronized void setBackupEncryption(char[] password,boolean enabled) throws Exception {
+        String initial=null;
+        if (enabled && !hasPassword()) {
+            byte[] key=Vault.random(32);
+            try { initial=Vault.protectOnDevice(Vault.passwordWrap(password,key,Vault.newId())); }
+            finally { Vault.forget(key); }
+        } else Vault.forget(authenticate(password));
+        String profile=enabled ? BackupCipher.configure(password) : "";
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransaction();
+        try {
+            if (initial!=null) optionSave(VAULT,initial);
+            optionSave(BackupCipher.OPTION,profile);
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
     }
 
     Note sealNote(Note note,byte[] key) throws Exception {
@@ -353,6 +401,7 @@ final class NotesStore extends SQLiteOpenHelper {
 
     private static void copyPublic(Note from,Note to) {
         to.id=from.id; to.folder=from.folder; to.created=from.created; to.modified=from.modified;
+        to.reminder=from.reminder; to.repeat=from.repeat;
         to.state=from.state; to.trashedAt=from.trashedAt; to.trashFolderId=from.trashFolderId; to.previous=from.previous; to.pinned=from.pinned; to.favorite=from.favorite;
     }
 
@@ -483,14 +532,16 @@ final class NotesStore extends SQLiteOpenHelper {
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
     }
-    void remove(Collection<Note> notes) {
+    void remove(Collection<Note> notes,byte[] key) throws Exception {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
             for (Note n : notes) {
                 Note stored=readNote(db,n.id);
-                if (stored!=null && stored.protectedNote() && stored.state!=TRASH)
-                    throw new SecurityException("Protected note must enter the trash first");
+                if (stored!=null && stored.protectedNote()) {
+                    if (stored.state!=TRASH || key==null) throw new SecurityException("Protected deletion requires authorization");
+                    openNote(stored,key);
+                }
                 deleteNote(db,n.id);
             }
             db.setTransactionSuccessful();
@@ -736,6 +787,10 @@ final class NotesStore extends SQLiteOpenHelper {
     synchronized void writeExport(OutputStream target) throws IOException { writeExport(target,NO_PROGRESS); }
 
     synchronized int writeExport(OutputStream target,NotesArchive.Progress progress) throws IOException {
+        return writeExport(target,null,progress);
+    }
+
+    synchronized int writeExport(OutputStream target,byte[] key,NotesArchive.Progress progress) throws IOException {
         SQLiteDatabase db=getReadableDatabase();
         db.beginTransactionNonExclusive();
         try (ZipOutputStream zip=new ZipOutputStream(target);
@@ -746,14 +801,17 @@ final class NotesStore extends SQLiteOpenHelper {
             int omitted=0, done=0;
             while (rows.moveToNext()) {
                 Note note=readRow(rows);
-                if (note.locked() && note.state!=TRASH) omitted++;
-                markdown.write(note,files);
+                if (note.locked() && note.state!=TRASH) {
+                    if (key==null) omitted++;
+                    else markdown.write(openNote(note,key),protectedFiles,key);
+                } else markdown.write(note,files,null);
                 progress.update(++done,total);
             }
             zip.finish();
             db.setTransactionSuccessful();
             return omitted;
-        } catch (JSONException error) { throw new IOException(error); }
+        } catch (java.util.concurrent.CancellationException error) { throw error; }
+        catch (Exception error) { throw new IOException(error); }
         finally { db.endTransaction(); }
     }
 
@@ -817,18 +875,35 @@ final class NotesStore extends SQLiteOpenHelper {
 
     synchronized int mergeBackup(InputStream source,char[] backupPassword,char[] currentPassword,
                                  boolean skipProtected,NotesArchive.Progress progress) throws Exception {
+        return mergeBackup(source,backupPassword,currentPassword,skipProtected,progress,false,backupPassword);
+    }
+
+    synchronized int mergeBackup(InputStream source,char[] backupPassword,char[] currentPassword,boolean skipProtected,
+                                 NotesArchive.Progress progress,boolean external,char[] protectedPassword) throws Exception {
+        BufferedInputStream buffered=new BufferedInputStream(source);
+        boolean encrypted=BackupCipher.encrypted(buffered);
+        if (encrypted && backupPassword==null) throw new BackupCipher.PasswordRequired();
+        byte[] stageKey=encrypted ? Vault.random(32) : null;
         File staging=new File(files.getParentFile(),"restore-"+UUID.randomUUID());
-        if (!staging.mkdir()) throw new IOException("Cannot stage restore");
-        List<File> committed=new ArrayList<>();
+        if (!staging.mkdir()) { Vault.forget(stageKey); throw new IOException("Cannot stage restore"); }
+        File journal=new File(staging,"promotions");
+        List<Attachment> superseded=new ArrayList<>();
+        List<String> supersededProtected=new ArrayList<>();
         byte[] incomingKey=null, localKey=null;
         boolean success=false;
         File manifestFile=new File(staging,"manifest");
         try {
-            File archive=new File(staging,"backup.zip");
-            try (FileOutputStream out=new FileOutputStream(archive)) { transfer(source,out,BACKUP_LIMIT); }
-            unpackBackup(archive,staging,manifestFile,progress);
-            if (!archive.delete()) throw new IOException("Could not remove staged archive");
-            JSONObject header=readManifestHeader(manifestFile,staging,progress);
+            if (encrypted) {
+                try (InputStream decrypted=BackupCipher.open(buffered,backupPassword,progress)) {
+                    unpackEncrypted(decrypted,staging,manifestFile,stageKey,progress);
+                }
+            } else {
+                File archive=new File(staging,"backup.zip");
+                try (FileOutputStream out=new FileOutputStream(archive)) { transfer(buffered,out,BACKUP_LIMIT); }
+                unpackBackup(archive,staging,manifestFile,progress);
+                if (!archive.delete()) throw new IOException("Could not remove staged archive");
+            }
+            JSONObject header=readManifestHeader(manifestFile,staging,stageKey,progress);
             JSONArray incomingFolders=header.getJSONArray("folders"), incomingTags=header.getJSONArray("tags");
             int version=header.getInt("version");
             if (version!=1 && version!=2) throw new IOException("Unsupported backup");
@@ -840,14 +915,14 @@ final class NotesStore extends SQLiteOpenHelper {
             if (incoming!=null) {
                 Vault.validate(incoming);
                 if (!skipProtected) {
-                    if (backupPassword==null) throw new BackupPasswordRequired(false,false);
-                    try { incomingKey=Vault.passwordOpen(backupPassword,incoming); }
-                    catch (Vault.WrongPassword wrong) { throw new BackupPasswordRequired(false,true); }
+                    if (protectedPassword==null) throw new BackupPasswordRequired(false,false,encrypted);
+                    try { incomingKey=Vault.passwordOpen(protectedPassword,incoming); }
+                    catch (Vault.WrongPassword wrong) { throw new BackupPasswordRequired(false,true,encrypted); }
                     if (currentVault!=null && !incoming.getString("key").equals(currentVault.getString("key"))) {
                         try {
                             localKey=Vault.passwordOpen(currentPassword==null ? backupPassword : currentPassword,currentVault);
                         } catch (Vault.WrongPassword wrong) {
-                            throw new BackupPasswordRequired(true,currentPassword!=null);
+                            throw new BackupPasswordRequired(true,currentPassword!=null,encrypted);
                         }
                         rekey=!java.security.MessageDigest.isEqual(incomingKey,localKey);
                     }
@@ -859,9 +934,12 @@ final class NotesStore extends SQLiteOpenHelper {
             int restored=0;
             SQLiteDatabase db=getWritableDatabase();
             db.beginTransaction();
-            try (ManifestInput manifestInput=new ManifestInput(manifestFile);
+            try (ManifestInput manifestInput=new ManifestInput(stagedInput(manifestFile,stageKey,progress,MANIFEST_LIMIT));
                  android.util.JsonReader manifest=new android.util.JsonReader(manifestInput)) {
                 boolean emptyLibrary=android.database.DatabaseUtils.queryNumEntries(db,"notes")==0;
+                TreeSet<String> folders=names("folders"), tags=names("tags");
+                JSONObject merged=folderIds();
+                Map<String,String> folderMap=mergeFolders(folders,merged,incomingFolders,header.optJSONObject("folderIds"));
                 manifest.beginObject();
                 while (manifest.hasNext()) {
                     if ("notes".equals(manifest.nextName())) break;
@@ -872,9 +950,10 @@ final class NotesStore extends SQLiteOpenHelper {
                     manifestInput.resetBudget();
                     Note n=Note.parse(readObject(manifest,0));
                     if (!imported.add(n.id)) throw new IOException("Duplicate note");
+                    String sourceDigest=fingerprint(n);
+                    n.folder=folderMap.getOrDefault(n.folder,n.folder);
                     progress.update(imported.size(),header.getLong("rowsCount"));
                     for (Attachment a : n.attachments) if (!idMap.containsKey(a.id) && !new File(staging, a.id).isFile()) throw new IOException("Incomplete backup");
-                    String sourceDigest=fingerprint(n);
                     if (n.locked()) {
                         if (incoming==null) throw new IOException("Missing backup password wrapper");
                         for (String id:n.encryptedFiles)
@@ -883,6 +962,9 @@ final class NotesStore extends SQLiteOpenHelper {
                     if (n.locked() && skipProtected) continue;
                     if (alreadyRestored(db,sourceDigest)) continue;
                     Note current=readNote(db,n.id);
+                    if (current!=null && current.locked() && !n.locked()) continue;
+                    if (external && current!=null && sameExternal(current,n)) continue;
+                    if (external && current==null) n.modified=n.created=System.currentTimeMillis();
                     if (current!=null && n.state==TRASH && n.trashedAt==0) n.trashedAt=current.trashedAt;
                     boolean duplicate=current!=null && current.json().toString().equals(n.json().toString()) && !rekey;
                     if (n.locked()) {
@@ -895,7 +977,7 @@ final class NotesStore extends SQLiteOpenHelper {
                                 Attachment old=plain.attachments.get(a);
                                 String fresh=Vault.newId();
                                 File target=new File(protectedFiles,fresh);
-                                committed.add(target);
+                                recordPromotion(journal,target,true);
                                 Vault.resealFile(staged,id,incomingKey,target,fresh,localKey);
                                 plain.attachments.set(a,new Attachment(fresh,old.name,old.mime));
                             } else {
@@ -904,8 +986,8 @@ final class NotesStore extends SQLiteOpenHelper {
                                 if (target.exists()) {
                                     if (!sameFile(staged,target)) throw new IOException("Conflicting encrypted attachment");
                                 } else {
+                                    recordPromotion(journal,target,true);
                                     try (InputStream in=new FileInputStream(staged); FileOutputStream out=new FileOutputStream(target)) {
-                                        committed.add(target);
                                         transfer(in,out,Vault.ENCRYPTED_FILE_LIMIT);
                                         out.getFD().sync();
                                     }
@@ -914,7 +996,7 @@ final class NotesStore extends SQLiteOpenHelper {
                         }
                         if (rekey) n=sealNote(plain,localKey);
                         if (!duplicate) {
-                            if (current!=null) n.id=Vault.newId();
+                            preservePrior(db,current,n,superseded,supersededProtected,progress);
                             writeNote(db,n);
                             rememberRestore(db,sourceDigest,n);
                             progress.restored(n);
@@ -929,10 +1011,20 @@ final class NotesStore extends SQLiteOpenHelper {
                             File sourceFile=new File(staging,attachment.id);
                             id=attachment.id;
                             File target=new File(files,id);
-                            if (!target.isFile() || !sameFile(sourceFile,target)) {
+                            boolean same=target.isFile() && (stageKey==null ? sameFile(sourceFile,target)
+                                : sameFile(stagedInput(sourceFile,stageKey,progress,FILE_LIMIT),target));
+                            if (!same) {
                                 if (target.exists()) { id=Vault.newId(); target=new File(files,id); }
-                                if (!sourceFile.renameTo(target)) throw new IOException("Attachment restore failed");
-                                committed.add(target);
+                                recordPromotion(journal,target,false);
+                                if (stageKey==null) {
+                                    if (!sourceFile.renameTo(target)) throw new IOException("Attachment restore failed");
+                                } else {
+                                    try (InputStream input=stagedInput(sourceFile,stageKey,progress,FILE_LIMIT);
+                                         FileOutputStream out=new FileOutputStream(target)) {
+                                        transfer(input,out,FILE_LIMIT);
+                                        out.getFD().sync();
+                                    }
+                                }
                             }
                             idMap.put(attachment.id,id);
                         }
@@ -940,7 +1032,8 @@ final class NotesStore extends SQLiteOpenHelper {
                     }
                     if (current!=null) {
                         if (current.json().toString().equals(n.json().toString())) continue;
-                        n.id=Vault.newId();
+                        if (external || current.locked()) n.id=Vault.newId();
+                        else preservePrior(db,current,n,superseded,supersededProtected,progress);
                     }
                     writeNote(db,n);
                     rememberRestore(db,sourceDigest,n);
@@ -948,24 +1041,9 @@ final class NotesStore extends SQLiteOpenHelper {
                     restored++;
                 }
                 manifest.endArray();
-                TreeSet<String> folders=names("folders"), tags=names("tags");
-                for (int i=0;i<incomingFolders.length();i++) folders.add(incomingFolders.getString(i));
                 for (int i=0;i<incomingTags.length();i++) tags.add(incomingTags.getString(i));
                 if (adopt!=null) optionSave(VAULT,adopt);
-                JSONObject importedFolderIds=header.optJSONObject("folderIds");
-                if (importedFolderIds!=null) {
-                    JSONObject merged=folderIds();
-                    Set<String> used=new HashSet<>();
-                    for (Iterator<String> it=merged.keys();it.hasNext();) used.add(merged.getString(it.next()));
-                    for (int i=0;i<incomingFolders.length();i++) {
-                        String name=incomingFolders.getString(i);
-                        if (merged.has(name) || !importedFolderIds.has(name)) continue;
-                        String id=uuid(importedFolderIds.getString(name));
-                        if (!used.add(id)) id=Vault.newId();
-                        merged.put(name,id);
-                    }
-                    optionSave("folderIds",merged.toString());
-                }
+                optionSave("folderIds",merged.toString());
                 optionSave("folders",new JSONArray(folders).toString());
                 optionSave("tags",new JSONArray(tags).toString());
                 restoreSettings(header.optJSONObject("settings"),emptyLibrary);
@@ -973,15 +1051,115 @@ final class NotesStore extends SQLiteOpenHelper {
                 db.setTransactionSuccessful();
             } finally { db.endTransaction(); }
             success=true;
+            try { cleanFiles(superseded); cleanEncrypted(supersededProtected); }
+            catch (RuntimeException ignored) { android.util.Log.w("Graphite","Restore cleanup incomplete"); }
             return restored;
         } finally {
             Vault.forget(incomingKey);
+            Vault.forget(stageKey);
             Vault.forget(localKey);
-            if (!success) for (File file:committed) file.delete();
-            File[] temp=staging.listFiles();
-            if (temp!=null) for (File file:temp) file.delete();
-            staging.delete();
+            if (success || !journal.isFile()) deleteStage(staging,true);
+            else {
+                try { recoverIncompleteRestores(); }
+                catch (RuntimeException ignored) { deleteStage(staging,false); }
+            }
         }
+    }
+
+    private static void recordPromotion(File journal,File target,boolean encrypted) throws IOException {
+        try (FileOutputStream append=new FileOutputStream(journal,true)) {
+            append.write(((encrypted ? "s" : "p")+target.getName()+"\n").getBytes(StandardCharsets.US_ASCII));
+            append.getFD().sync();
+        }
+    }
+
+    private static void deleteStage(File staging,boolean removeJournal) {
+        File[] children=staging.listFiles();
+        if (children!=null) for (File child:children)
+            if (removeJournal || !child.getName().equals("promotions")) child.delete();
+        staging.delete();
+    }
+
+    synchronized void recoverIncompleteRestores() {
+        File[] abandoned=files.getParentFile().listFiles((folder,name) -> name.matches("restore-[a-f0-9-]{36}"));
+        if (abandoned==null || abandoned.length==0) return;
+        Set<String> live=new HashSet<>();
+        visitNotes(note -> {
+            for (Attachment attachment:note.attachments) live.add("p"+attachment.id);
+            for (String sealed:note.encryptedFiles) live.add("s"+sealed);
+        });
+        for (File directory:abandoned) {
+            File journal=new File(directory,"promotions");
+            boolean cleaned=true;
+            if (journal.isFile()) {
+                try (BufferedReader input=new BufferedReader(new FileReader(journal))) {
+                    for (String row;(row=input.readLine())!=null;) {
+                        if (row.length()!=37 || row.charAt(0)!='p' && row.charAt(0)!='s') continue;
+                        if (live.contains(row)) continue;
+                        File orphan=new File(row.charAt(0)=='p' ? files : protectedFiles,uuid(row.substring(1)));
+                        if (orphan.exists() && !orphan.delete()) cleaned=false;
+                    }
+                } catch (Exception failure) { cleaned=false; }
+            }
+            deleteStage(directory,cleaned);
+        }
+    }
+
+    private static boolean sameExternal(Note left,Note right) {
+        if (!left.title.equals(right.title) || !left.body.equals(right.body) || !left.folder.equals(right.folder)
+            || !left.styles.toString().equals(right.styles.toString()) || left.attachments.size()!=right.attachments.size())
+            return false;
+        for (int i=0;i<left.attachments.size();i++)
+            if (!left.attachments.get(i).json().toString().equals(right.attachments.get(i).json().toString())) return false;
+        return true;
+    }
+
+    private static Map<String,String> mergeFolders(Set<String> names,JSONObject local,JSONArray incoming,JSONObject incomingIds)
+        throws JSONException {
+        Map<String,String> byId=new HashMap<>(), mapping=new HashMap<>();
+        for (Iterator<String> iterator=local.keys();iterator.hasNext();) {
+            String name=iterator.next();
+            byId.put(local.getString(name),name);
+        }
+        for (int i=0;i<incoming.length();i++) {
+            String raw=incoming.getString(i);
+            String id=incomingIds!=null && incomingIds.has(raw) ? uuid(incomingIds.getString(raw)) : originalFolderId(raw);
+            String name=byId.get(id);
+            if (name==null) {
+                name=raw;
+                if (incomingIds!=null) {
+                    for (int suffix=2;local.has(name);suffix++) name=raw+" ("+suffix+")";
+                }
+                if (!local.has(name)) local.put(name,id);
+                byId.put(id,name);
+            }
+            names.add(name);
+            mapping.put(raw,name);
+        }
+        return mapping;
+    }
+
+    private void preservePrior(SQLiteDatabase db,Note current,Note incoming,List<Attachment> ordinary,List<String> encrypted,
+                               NotesArchive.Progress progress) throws Exception {
+        if (current==null) return;
+        // Keep a single archived recovery version. Never turn a protected row into a plaintext revision.
+        if (current.locked()!=incoming.locked()) {
+            incoming.id=Vault.newId();
+            return;
+        }
+        String history=UUID.nameUUIDFromBytes(("graphite-restore-history:"+current.id).getBytes(StandardCharsets.UTF_8)).toString();
+        Note prior=readNote(db,history);
+        if (prior!=null) {
+            ordinary.addAll(prior.attachments);
+            encrypted.addAll(prior.encryptedFiles);
+        }
+        current.id=history;
+        current.state=ARCHIVE;
+        current.previous=ARCHIVE;
+        current.reminder="";
+        current.repeat=0;
+        writeNote(db,current);
+        progress.restored(current);
     }
 
     private static final OutputStream DISCARD=new OutputStream() {
@@ -1029,12 +1207,68 @@ final class NotesStore extends SQLiteOpenHelper {
         }
     }
 
+    private static InputStream stagedInput(File file,byte[] key,NotesArchive.Progress progress,long limit) throws IOException {
+        return key==null ? new FileInputStream(file) : BackupCipher.staged(file,key,progress,limit);
+    }
+
+    private static boolean sameFile(InputStream source,File target) throws IOException {
+        try (InputStream left=new BufferedInputStream(source); InputStream right=new BufferedInputStream(new FileInputStream(target))) {
+            byte[] a=new byte[8192], b=new byte[8192];
+            try {
+                for (;;) {
+                    int size=left.read(a);
+                    if (size<0) return right.read()==-1;
+                    int offset=0;
+                    while (offset<size) {
+                        int read=right.read(b,offset,size-offset);
+                        if (read<0) return false;
+                        offset+=read;
+                    }
+                    for (int i=0;i<size;i++) if (a[i]!=b[i]) return false;
+                }
+            } finally { Vault.forget(a); Vault.forget(b); }
+        }
+    }
+
+    private static void unpackEncrypted(InputStream decrypted,File staging,File manifest,byte[] key,
+                                        NotesArchive.Progress progress) throws Exception {
+        ZipInputStream zip=new ZipInputStream(decrypted);
+        long remaining=BACKUP_LIMIT;
+        int done=0;
+        try {
+            for (ZipEntry entry; (entry=zip.getNextEntry())!=null;) {
+                progress.check();
+                if (++done>ENTRY_LIMIT) throw new IOException("Too many backup entries");
+                String name=entry.getName();
+                File path;
+                long limit;
+                boolean protectStage=true;
+                if (name.equals("polya.json")) { path=manifest; limit=MANIFEST_LIMIT; }
+                else if (name.startsWith("files/")) { path=new File(staging,uuid(name.substring(6))); limit=FILE_LIMIT; }
+                else if (name.startsWith("sealed/")) {
+                    path=new File(staging,"sealed-"+uuid(name.substring(7)));
+                    limit=Vault.ENCRYPTED_FILE_LIMIT;
+                    protectStage=false;
+                } else throw new IOException("Unknown backup entry");
+                if (!path.createNewFile()) throw new IOException("Duplicate backup entry");
+                try (OutputStream output=protectStage ? BackupCipher.stage(path,key,progress,limit) : new FileOutputStream(path)) {
+                    remaining-=transfer(zip,output,Math.min(remaining,limit));
+                }
+                zip.closeEntry();
+                progress.update(done,-1);
+            }
+            // ZipInputStream stops at the central directory. Read through the authenticated final record.
+            transfer(decrypted,DISCARD,BACKUP_LIMIT);
+            if (!manifest.isFile()) throw new IOException("Missing backup manifest");
+        } finally { zip.close(); }
+    }
+
     private static final class ManifestInput extends FilterReader {
         private static final int VALUE_LIMIT=8*1024*1024;
         private int remaining=VALUE_LIMIT;
 
-        ManifestInput(File file) throws IOException {
-            super(new BufferedReader(new InputStreamReader(new FileInputStream(file),StandardCharsets.UTF_8)));
+        ManifestInput(InputStream source) {
+            super(new BufferedReader(new InputStreamReader(source,StandardCharsets.UTF_8)));
         }
 
         void resetBudget() { remaining=VALUE_LIMIT; }
@@ -1047,10 +1281,10 @@ final class NotesStore extends SQLiteOpenHelper {
         }
     }
 
-    private static JSONObject readManifestHeader(File file,File staging,NotesArchive.Progress progress) throws Exception {
+    private static JSONObject readManifestHeader(File file,File staging,byte[] stageKey,NotesArchive.Progress progress) throws Exception {
         JSONObject header=new JSONObject();
         Set<String> fields=new HashSet<>();
-        try (ManifestInput input=new ManifestInput(file);
+        try (ManifestInput input=new ManifestInput(stagedInput(file,stageKey,progress,MANIFEST_LIMIT));
              android.util.JsonReader reader=new android.util.JsonReader(input)) {
             reader.beginObject();
             while (reader.hasNext()) {
@@ -1139,10 +1373,11 @@ final class NotesStore extends SQLiteOpenHelper {
     }
 
     static final class BackupPasswordRequired extends IOException {
-        final boolean current, incorrect;
-        BackupPasswordRequired(boolean current,boolean incorrect) {
+        final boolean current, incorrect, encrypted;
+        BackupPasswordRequired(boolean current,boolean incorrect,boolean encrypted) {
             this.current=current;
             this.incorrect=incorrect;
+            this.encrypted=encrypted;
         }
     }
 }

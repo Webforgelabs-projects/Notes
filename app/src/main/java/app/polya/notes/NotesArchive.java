@@ -18,6 +18,7 @@ final class NotesArchive {
         default void restored(NotesStore.Note note) {}
     }
 
+    static final String MARKDOWN_HEADER="<!-- Graphite Flow export -->\n";
     private NotesArchive() {}
 
     static String filename(String input,int max) {
@@ -49,9 +50,11 @@ final class NotesArchive {
         private String directory(String name) throws IOException {
             String existing=directories.get(name);
             if (existing!=null) return existing;
-            // The application stores folders as flat identifiers. A slash in a folder name
-            // is part of that name, unlike the slash used for nested tags.
-            String candidate=reserve("",filename(name,64));
+            int separator=name.chars().filter(character -> character=='/').limit(17).count()<=16 ? name.lastIndexOf('/') : -1;
+            String parent=separator>0 ? directory(name.substring(0,separator)) : "";
+            String leaf=separator>=0 ? name.substring(separator+1) : name;
+            String component=reserve(parent,filename(leaf,56));
+            String candidate=parent.isEmpty() ? component : parent+"/"+component;
             zip.putNextEntry(new ZipEntry(candidate+"/"));
             zip.closeEntry();
             directories.put(name,candidate);
@@ -74,7 +77,7 @@ final class NotesArchive {
             return candidate;
         }
 
-        void write(NotesStore.Note note,File assets) throws IOException {
+        void write(NotesStore.Note note,File assets,byte[] key) throws IOException {
             if (note.locked() || note.state==NotesStore.TRASH) return;
             String directory=directory(note.folder);
             String prefix=directory.isEmpty() ? "" : directory+"/";
@@ -87,14 +90,23 @@ final class NotesArchive {
                     String filename=reserve(assetDir,filename(asset.name,72));
                     String target=assetDir+"/"+filename;
                     zip.putNextEntry(new ZipEntry(target));
-                    try (InputStream in=new FileInputStream(new File(assets,asset.id))) {
-                        NotesStore.transfer(in,zip,NotesStore.FILE_LIMIT);
+                    File source=new File(assets,asset.id);
+                    if (key==null) {
+                        try (InputStream in=new FileInputStream(source)) { NotesStore.transfer(in,zip,NotesStore.FILE_LIMIT); }
+                    } else {
+                        byte[] content=null;
+                        try { content=Vault.openFile(source,key,asset.id); zip.write(content); }
+                        catch (Exception error) { throw new IOException("Could not export attachment",error); }
+                        finally { Vault.forget(content); }
                     }
                     zip.closeEntry();
-                    paths.put(asset.id,(directory.isEmpty() ? "" : "../")+Uri.encode(target,"/").replace("(","%28").replace(")","%29"));
+                    String upward=directory.isEmpty() ? "" : String.join("",Collections.nCopies(
+                        (int)directory.chars().filter(ch -> ch=='/').count()+1,"../"));
+                    paths.put(asset.id,upward+Uri.encode(target,"/").replace("(","%28").replace(")","%29"));
                 }
             }
             zip.putNextEntry(new ZipEntry(prefix+entry));
+            zip.write(MARKDOWN_HEADER.getBytes(StandardCharsets.UTF_8));
             zip.write(RichText.markdown(note,a -> paths.get(a.id)).getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
         }

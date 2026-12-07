@@ -24,6 +24,8 @@ final class AutomaticBackup {
     private static final String DOC_ID=Document.COLUMN_DOCUMENT_ID, NAME=Document.COLUMN_DISPLAY_NAME;
     private static final String TYPE=Document.COLUMN_MIME_TYPE;
     private static final java.util.regex.Pattern MANIFEST_PATTERN=java.util.regex.Pattern.compile("commit-[0-9]{19}-[a-f0-9]{64}\\.json");
+    private static final java.util.regex.Pattern ENCRYPTED=java.util.regex.Pattern.compile("secure-[0-9]{19}-[a-f0-9]{64}\\.gfb");
+    private static final long SECURE_LIMIT=NotesStore.BACKUP_LIMIT+4L*1024*1024;
     private static final java.util.regex.Pattern BLOB_PATTERN=java.util.regex.Pattern.compile("blob-[a-f0-9]{64}");
     private static final java.util.regex.Pattern FOLDER_PATTERN=java.util.regex.Pattern.compile("Notes-backup-[a-f0-9-]{36}");
     private static final char[] HEX="0123456789abcdef".toCharArray();
@@ -77,7 +79,7 @@ final class AutomaticBackup {
                 if (!Document.MIME_TYPE_DIR.equals(item.type)) throw new IOException("Backup folder unavailable");
                 return item.uri;
             }
-            boolean hasCommits=rootItems.keySet().stream().anyMatch(name -> MANIFEST_PATTERN.matcher(name).matches());
+            boolean hasCommits=rootItems.keySet().stream().anyMatch(name -> MANIFEST_PATTERN.matcher(name).matches() || ENCRYPTED.matcher(name).matches());
             if (hasCommits) return root();
             Uri only=null;
             for (Map.Entry<String,Item> item:rootItems.entrySet()) {
@@ -117,7 +119,7 @@ final class AutomaticBackup {
     }
 
     private static boolean owned(String name) {
-        return BLOB_PATTERN.matcher(name).matches() || MANIFEST_PATTERN.matcher(name).matches();
+        return BLOB_PATTERN.matcher(name).matches() || MANIFEST_PATTERN.matcher(name).matches() || ENCRYPTED.matcher(name).matches();
     }
 
     private static String hex(byte[] digest) {
@@ -221,6 +223,10 @@ final class AutomaticBackup {
         Map<String,Item> before=provider.list(directory);
         Commit old=latest(provider,before);
         if (old!=null && !owner.equals(old.root.getString("owner"))) throw new DestinationConflict();
+        try (NotesStore store=new NotesStore(context)) {
+            String profile=store.option(BackupCipher.OPTION,"");
+            if (!profile.isEmpty()) return encryptedUpdate(context,provider,directory,before,store,profile,lastRevision,lastCommit,progress);
+        }
         Set<String> retained=old==null ? Collections.emptySet() : old.blobs;
         cleanSnapshots(context.getCacheDir());
         File stage=new File(context.getCacheDir(),"auto-snapshot-"+UUID.randomUUID());
@@ -286,8 +292,7 @@ final class AutomaticBackup {
                 progress.update(++done,toWrite.size()+1L);
             }
             progress.check();
-            long generation=old==null ? System.currentTimeMillis() :
-                Math.max(System.currentTimeMillis(),Long.parseLong(old.name.substring(7,26))+1);
+            long generation=generation(before);
             String name="commit-"+String.format(Locale.ROOT,"%019d",generation)+"-"+hash+".json";
             writeVerified(provider,directory,name,hash,MANIFEST_LIMIT,out -> out.write(contents));
             Map<String,Item> after=provider.list(directory);
@@ -299,6 +304,45 @@ final class AutomaticBackup {
         } finally {
             deleteSnapshot(stage);
         }
+    }
+
+    private static long generation(Map<String,Item> items) {
+        long next=System.currentTimeMillis();
+        for (String name:items.keySet()) {
+            if (!MANIFEST_PATTERN.matcher(name).matches() && !ENCRYPTED.matcher(name).matches()) continue;
+            try {
+                long prior=Long.parseLong(name.substring(7,26));
+                if (prior<Long.MAX_VALUE) next=Math.max(next,prior+1);
+            } catch (NumberFormatException ignored) {}
+        }
+        return next;
+    }
+
+    private static Result encryptedUpdate(Context context,Documents provider,Uri directory,Map<String,Item> before,
+                                          NotesStore store,String profile,long lastRevision,String lastCommit,
+                                          NotesArchive.Progress progress) throws Exception {
+        long revision=store.backupRevision();
+        if (revision==lastRevision && ENCRYPTED.matcher(lastCommit).matches() && before.containsKey(lastCommit))
+            return new Result(revision,lastCommit,false,false);
+        File[] abandoned=context.getCacheDir().listFiles((folder,name) -> name.startsWith("graphite-cipher-"));
+        if (abandoned!=null) for (File item:abandoned) item.delete();
+        File staged=File.createTempFile("graphite-cipher-",".gfb",context.getCacheDir());
+        try {
+            try (OutputStream out=new FileOutputStream(staged)) { BackupCipher.write(store,out,profile,progress); }
+            String hash;
+            try (InputStream source=checked(new FileInputStream(staged),progress)) { hash=copyHash(source,DISCARD,SECURE_LIMIT); }
+            String name="secure-"+String.format(Locale.ROOT,"%019d",generation(before))+"-"+hash+".gfb";
+            writeVerified(provider,directory,name,hash,SECURE_LIMIT,out -> {
+                try (InputStream source=checked(new FileInputStream(staged),progress)) {
+                    NotesStore.transfer(source,out,SECURE_LIMIT);
+                }
+            });
+            for (Map.Entry<String,Item> old:before.entrySet()) {
+                if (!ENCRYPTED.matcher(old.getKey()).matches()) continue;
+                try { provider.remove(old.getValue().uri); } catch (IOException ignored) {}
+            }
+            return new Result(revision,name,true,revision!=store.backupRevision());
+        } finally { staged.delete(); }
     }
 
     private static void cleanSnapshots(File cache) {
@@ -354,6 +398,23 @@ final class AutomaticBackup {
         Documents provider=new Documents(context,tree,progress);
         Map<String,Item> docs=provider.list(provider.folder(provider.list(provider.root()),null));
         Commit commit=latest(provider,docs);
+        ArrayList<String> secure=new ArrayList<>();
+        for (String name:docs.keySet())
+            if (ENCRYPTED.matcher(name).matches() && (commit==null ||
+                name.substring(7,26).compareTo(commit.name.substring(7,26))>0)) secure.add(name);
+        secure.sort(Comparator.reverseOrder());
+        for (String name:secure) {
+            String hash=name.substring(27,91);
+            boolean valid;
+            try (InputStream source=provider.open(docs.get(name).uri)) {
+                valid=hash.equals(copyHash(source,DISCARD,SECURE_LIMIT));
+            } catch (IOException unreadable) { continue; }
+            if (!valid) continue;
+            try (InputStream source=provider.open(docs.get(name).uri)) {
+                if (!hash.equals(copyHash(source,target,SECURE_LIMIT))) throw new DamagedBackup();
+            }
+            return;
+        }
         if (commit==null) throw new DamagedBackup();
         try (ZipOutputStream zip=new ZipOutputStream(target)) {
             JSONObject index=commit.root.getJSONObject("notes");

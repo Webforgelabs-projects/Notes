@@ -133,18 +133,24 @@ final class RichText {
         set(text, kind, value, start, end, d);
     }
     static void decorate(Spannable text, Design d) {
-        for (LineInk ink : text.getSpans(0, text.length(), LineInk.class)) text.removeSpan(ink);
-        String value = text.toString();
+        decorate(text,d,0,text.length());
+    }
+
+    static void decorate(Spannable text,Design d,int start,int end) {
+        start=Math.min(start,text.length());
+        end=Math.min(end,text.length());
+        for (LineInk ink : text.getSpans(start,end,LineInk.class)) text.removeSpan(ink);
+        String value = text.subSequence(start,end).toString();
         for (int a = 0; a < value.length();) {
             int b = value.indexOf('\n', a);
             if (b < 0) b = value.length();
             if (value.startsWith(DONE, a)) {
-                text.setSpan(new LineInk(d.accent, false), a, a+1, 33);
-                if (a+2 < b) text.setSpan(new LineInk(d.muted, true), a+2, b, 33);
+                text.setSpan(new LineInk(d.accent, false), start+a, start+a+1, 33);
+                if (a+2 < b) text.setSpan(new LineInk(d.muted, true), start+a+2, start+b, 33);
             }
             else if (value.startsWith(OPEN, a) || value.startsWith(BULLET, a) || value.startsWith(QUOTE, a))
-                text.setSpan(new LineInk(d.accent, false), a, a+1, 33);
-            else if (value.startsWith(RULE, a)) text.setSpan(new LineInk(d.muted, false), a, b, 33);
+                text.setSpan(new LineInk(d.accent, false), start+a, start+a+1, 33);
+            else if (value.startsWith(RULE, a)) text.setSpan(new LineInk(d.muted, false), start+a, start+b, 33);
             a = b + 1;
         }
     }
