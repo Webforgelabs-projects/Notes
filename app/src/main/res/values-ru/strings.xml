@@ -431,4 +431,10 @@
     <string name="ui_import_folder">Импорт папки</string>
     <string name="ui_encryption_on">Включено</string>
     <string name="ui_encryption_off">Выключено</string>
+    <string name="widget_quick">Новая заметка</string>
+    <string name="widget_preview">Просмотр заметки</string>
+    <string name="widget_choose_note">Выберите заметку</string>
+    <string name="widget_untitled">Без названия</string>
+    <string name="widget_unavailable">Заметка недоступна</string>
+    <string name="widget_no_notes">Нет обычных заметок для виджета.</string>
 </resources>

@@ -22,7 +22,9 @@ import java.util.regex.*;
 final class EditorPane extends LinearLayout {
     private static final Pattern MARKDOWN_PREFIX = Pattern.compile("^(#{1,3}|[-*]|>|- \\[ \\]|- \\[x\\]|[0-9]+\\.) $");
     private static final Pattern HASHTAG = Pattern.compile("(?:^|\\s)#([\\p{L}\\p{N}_/-]*)$");
-    private static final Pattern MARKDOWN_INLINE = Pattern.compile("(\\*\\*|~~|`|__|\\*|_)([^\\n]+?)\\1$");
+    private static final Pattern NUMBERED=Pattern.compile("^([0-9]{1,9})\\. ");
+    private static final Pattern MARKDOWN_INLINE=Pattern.compile(
+        "(?<![\\\\*_~`])(\\*{1,3}|_{1,3}|~~|`)(?![\\s*_~`])([^\\n]+?)(?<![\\s*_~`])\\1$");
     final MainActivity host;
     final Design d;
     final NotesStore.Note note;
@@ -168,6 +170,9 @@ final class EditorPane extends LinearLayout {
         addTool("redo", t(R.string.ui_redo_edit), () -> travel(redo,undo));
         LayoutParams tools = new LayoutParams(-1,d.dp(52)); tools.setMargins(d.dp(14),d.dp(6),d.dp(14),d.dp(8));
         tools.gravity=Gravity.CENTER_HORIZONTAL;
+        scroll.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (b-t!=ob-ot) keepCaretVisible();
+        });
         if (!readOnly) {
             controls.addView(toolbar, tools);
             workspace.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
@@ -179,6 +184,7 @@ final class EditorPane extends LinearLayout {
                 }
                 int reserved=b-t;
                 if (scroll.getPaddingBottom()!=reserved) scroll.setPadding(0,0,0,reserved);
+                keepCaretVisible();
                 refreshGlass();
             });
             refreshTools();
@@ -437,14 +443,14 @@ final class EditorPane extends LinearLayout {
     }
 
     void focusNewNote() {
-        title.requestFocus();
-        title.post(() -> {
-            if (host.editor != this || !title.isAttachedToWindow() || !title.hasFocus()) return;
+        body.requestFocus();
+        body.post(() -> {
+            if (host.editor != this || !body.isAttachedToWindow() || !body.hasFocus()) return;
             if (android.os.Build.VERSION.SDK_INT>=30) {
-                WindowInsetsController controller=title.getWindowInsetsController();
+                WindowInsetsController controller=body.getWindowInsetsController();
                 if (controller!=null) { controller.show(WindowInsets.Type.ime()); return; }
             }
-            host.showKeyboard(title);
+            host.showKeyboard(body);
         });
     }
 
@@ -566,11 +572,80 @@ final class EditorPane extends LinearLayout {
         }
     }
 
+    private boolean caretQueued;
+    private void keepCaretVisible() {
+        if (caretQueued || body==null || !body.hasFocus()) return;
+        caretQueued=true;
+        body.postOnAnimation(() -> {
+            caretQueued=false;
+            if (!body.hasFocus() || body.getLayout()==null || body.getSelectionEnd()<0) return;
+            android.text.Layout layout=body.getLayout();
+            int line=layout.getLineForOffset(body.getSelectionEnd());
+            android.graphics.Rect bounds=new android.graphics.Rect(0,
+                layout.getLineTop(line)+body.getTotalPaddingTop(),1,
+                layout.getLineBottom(line)+body.getTotalPaddingTop()+d.dp(6));
+            scroll.offsetDescendantRectToMyCoords(body,bounds);
+            int bottom=scroll.getScrollY()+scroll.getHeight()-scroll.getPaddingBottom();
+            if (bounds.bottom>bottom) scroll.scrollBy(0,bounds.bottom-bottom);
+        });
+    }
+
+    private void renumberLists(Editable text,int start,int finish) {
+        int anchor=Selection.getSelectionStart(text), focus=Selection.getSelectionEnd(text);
+        int first=lineStart(text,start);
+        while (first>0) {
+            int prior=lineStart(text,first-1);
+            if (!NUMBERED.matcher(text.subSequence(prior,first-1)).find()) break;
+            first=prior;
+        }
+        long expected=0;
+        int boundary=lineEnd(text,finish);
+        for (int pos=first;pos<text.length();) {
+            int end=lineEnd(text,pos);
+            Matcher marker=NUMBERED.matcher(text.subSequence(pos,end));
+            if (marker.find()) {
+                if (expected==0) expected=1;
+                String number=Long.toString(expected++);
+                if (!number.equals(marker.group(1))) {
+                    int delta=number.length()-marker.group(1).length();
+                    int digitEnd=pos+marker.group(1).length();
+                    anchor=numberOffset(anchor,pos,digitEnd,delta);
+                    focus=numberOffset(focus,pos,digitEnd,delta);
+                    text.replace(pos,digitEnd,number);
+                    end+=delta;
+                    boundary+=delta;
+                }
+            } else {
+                expected=0;
+                if (pos>boundary) break;
+            }
+            pos=end+1;
+        }
+        if (anchor>=0 && focus>=0 &&
+            (anchor!=Selection.getSelectionStart(text) || focus!=Selection.getSelectionEnd(text)))
+            Selection.setSelection(text,anchor,focus);
+    }
+
+    private static int numberOffset(int offset,int start,int end,int delta) {
+        if (offset<=start) return offset;
+        return offset<end ? end+delta : offset+delta;
+    }
+
     private TextWatcher watcher(boolean contents) {
         return new TextWatcher() {
+            private boolean structural;
+            private int joinedNumberLength;
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {
                 if (internal) return;
                 editStart=start; editCount=after;
+                structural=contents && (start-lineStart(s,start)<12 ||
+                    count>0 && lineEnd(s,start)<start+count);
+                joinedNumberLength=0;
+                if (contents && count==1 && after==0 && s.charAt(start)=='\n' &&
+                    NUMBERED.matcher(s.subSequence(lineStart(s,start),start)).find()) {
+                    Matcher following=NUMBERED.matcher(s.subSequence(start+1,lineEnd(s,start+1)));
+                    if (following.find()) joinedNumberLength=following.end();
+                }
                 remember(false);
             }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -580,15 +655,15 @@ final class EditorPane extends LinearLayout {
                 if (contents) {
                     int end = Math.min(value.length(), editStart + editCount);
                     if (editCount > 0) {
-                        for (Map.Entry<String,Boolean> mode : typing.entrySet()) {
-                            if (mode.getValue()) RichText.extend(value,mode.getKey(),"",editStart,end,d);
-                            else RichText.clear(value,mode.getKey(),editStart,end);
-                        }
-                        if (pendingBlock != null && value.charAt(end - 1) != '\n')
-                            RichText.extend(value,pendingBlock,"",lineStart(value,end),end,d);
-                        if (BaseInputConnectionHelper.compositionEnd(value) < 0) {
+                        if (BaseInputConnectionHelper.compositionEnd(value)<0) {
+                            for (Map.Entry<String,Boolean> mode : typing.entrySet()) {
+                                if (mode.getValue()) RichText.extend(value,mode.getKey(),"",editStart,end,d);
+                                else RichText.clear(value,mode.getKey(),editStart,end);
+                            }
+                            if (pendingBlock != null && value.charAt(end - 1) != '\n')
+                                RichText.extend(value,pendingBlock,"",lineStart(value,end),end,d);
                             if (editCount>1) {
-                                int begin=lineStart(value,editStart), finish=lineEnd(value,end);
+                                int begin=editStart, finish=end;
                                 String raw=value.subSequence(begin,finish).toString();
                                 if (raw.length()<=96_000) {
                                     CharSequence rendered=MarkdownInput.render(raw,d,false);
@@ -597,7 +672,14 @@ final class EditorPane extends LinearLayout {
                             } else markdown(value,end);
                         }
                     }
-                    RichText.decorate(value,d,lineStart(value,editStart),lineEnd(value,Math.min(value.length(),end))+1);
+                    if (BaseInputConnectionHelper.compositionEnd(value)<0) {
+                        if (joinedNumberLength>0 && editStart+joinedNumberLength<=value.length())
+                            value.delete(editStart,editStart+joinedNumberLength);
+                        if (structural || editCount>1 || editCount==1 && end>0 && end<=value.length() && value.charAt(end-1)=='\n')
+                            renumberLists(value,editStart,Math.min(value.length(),end));
+                        RichText.decorate(value,d,lineStart(value,editStart),lineEnd(value,Math.min(value.length(),end))+1);
+                    }
+                    keepCaretVisible();
                 }
                 internal = false;
                 queueSave();
@@ -618,22 +700,28 @@ final class EditorPane extends LinearLayout {
                 return;
             }
             String prefix = marker(line);
-            if (!prefix.isEmpty() && prefix.length() == line.length()) {
+            if (!prefix.isEmpty() && prefix.length() == line.length() && lineEnd(text,cursor)==cursor) {
                 text.delete(preceding,cursor);
                 pendingBlock = null;
                 return;
             }
             if (!prefix.isEmpty()) {
                 if (prefix.equals(RichText.DONE)) prefix = RichText.OPEN;
-                if (prefix.matches("[0-9]+\\. ")) {
-                    try { prefix = (Integer.parseInt(prefix.substring(0,prefix.length()-2)) + 1) + ". "; }
-                    catch (NumberFormatException ignored) { prefix = "1. "; }
+                Matcher ordered=NUMBERED.matcher(prefix);
+                if (ordered.matches()) {
+                    Matcher existing=NUMBERED.matcher(text.subSequence(cursor,lineEnd(text,cursor)));
+                    if (existing.find()) {
+                        pendingBlock=null;
+                        return;
+                    }
+                    prefix=(Long.parseLong(ordered.group(1))+1)+". ";
                 }
                 text.insert(cursor,prefix);
             }
             pendingBlock = null;
             return;
         }
+        if (cursor-start>8192) return;
         String line = text.subSequence(start,cursor).toString();
         Matcher prefix = MARKDOWN_PREFIX.matcher(line);
         if (last == ' ' && (line.equals("• [ ] ") || line.equals("• [x] "))) {
@@ -657,9 +745,12 @@ final class EditorPane extends LinearLayout {
             int a = start + inline.start();
             String type = inline.group(1);
             if (a>start && (text.charAt(a-1)=='\\' || type.startsWith("_") && Character.isLetterOrDigit(text.charAt(a-1)))) return;
-            String middle = inline.group(2);
+            CharSequence middle = new SpannableString(text.subSequence(start+inline.start(2),start+inline.end(2)));
             text.replace(a,cursor,middle);
-            RichText.extend(text,type.equals("**") || type.equals("__") ? "b" : type.equals("~~") ? "s" : type.equals("`") ? "code" : "i","",a,a+middle.length(),d);
+            if (type.length()>=2 && (type.startsWith("*") || type.startsWith("_")))
+                RichText.extend(text,"b","",a,a+middle.length(),d);
+            if (type.length()!=2 || type.equals("~~"))
+                RichText.extend(text,type.equals("~~") ? "s" : type.equals("`") ? "code" : "i","",a,a+middle.length(),d);
         }
     }
 
@@ -678,7 +769,7 @@ final class EditorPane extends LinearLayout {
     private static String marker(String line) {
         for (String prefix : new String[]{RichText.BULLET,RichText.OPEN,RichText.DONE,RichText.QUOTE})
             if (line.startsWith(prefix)) return prefix;
-        Matcher numbered = Pattern.compile("^[0-9]+\\. ").matcher(line);
+        Matcher numbered = NUMBERED.matcher(line);
         return numbered.find() ? numbered.group() : "";
     }
 
@@ -882,6 +973,7 @@ final class EditorPane extends LinearLayout {
                 cursorDelta += next.length() - old.length();
             }
             body.setSelection(Math.max(first,Math.min(text.length(),selected[1]+cursorDelta)));
+            renumberLists(text,first,body.getSelectionEnd());
         });
     }
 
@@ -1004,7 +1096,10 @@ final class EditorPane extends LinearLayout {
         BodyEdit(Context context) { super(context); }
         @Override protected void onSelectionChanged(int start,int end) {
             super.onSelectionChanged(start,end);
-            if (body != null && suggestions != null) post(EditorPane.this::refreshSuggestions);
+            if (body != null && suggestions != null) {
+                post(EditorPane.this::refreshSuggestions);
+                if (!internal) keepCaretVisible();
+            }
         }
         @Override public boolean onTouchEvent(android.view.MotionEvent event) {
             if (getLayout() == null || body == null) return super.onTouchEvent(event);
@@ -1013,10 +1108,14 @@ final class EditorPane extends LinearLayout {
                 tapped=-1; link=null; downX=x; downY=y;
                 int line = getLayout().getLineForVertical((int) (y-getTotalPaddingTop()+getScrollY()));
                 int start = getLayout().getLineStart(line);
-                String text = getText().toString();
-                if (!readOnly && start == lineStart(text,start) && x < d.dp(33) &&
-                    (text.startsWith(RichText.OPEN,start) || text.startsWith(RichText.DONE,start))) {
-                    tapped = start;
+                Editable text=getText();
+                android.text.Layout layout=getLayout();
+                float markerX=(layout.getParagraphDirection(line)>0 ? layout.getLineLeft(line) : layout.getLineRight(line))
+                    +getTotalPaddingLeft()-getScrollX();
+                if (!readOnly && start+1<text.length() && (start==0 || text.charAt(start-1)=='\n')
+                    && Math.abs(x-markerX)<d.dp(30) && text.charAt(start+1)==' '
+                    && (text.charAt(start)=='☐' || text.charAt(start)=='☑')) {
+                    tapped=start;
                     return true;
                 }
                 int offset = getOffsetForPosition(x,y);

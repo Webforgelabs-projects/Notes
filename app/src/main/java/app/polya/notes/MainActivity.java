@@ -130,6 +130,7 @@ public final class MainActivity extends FragmentActivity {
                 if (previous!=null) {
                     notes.set(notes.indexOf(previous),draft);
                 }
+                draft.inheritedTag=saved.getString("inheritedTag","");
                 if (previous!=null || draft.hasContent()) pendingWrites.add(draft.id);
                 previous=draft;
             } catch (org.json.JSONException ignored) {}
@@ -157,14 +158,37 @@ public final class MainActivity extends FragmentActivity {
     }
 
     private void openReminder(Intent intent) {
-        if (store==null || intent==null || !ReminderReceiver.ACTION.equals(intent.getAction())) return;
+        if (store==null || intent==null || paused || busy) return;
+        if (NoteWidgets.CREATE.equals(intent.getAction())) {
+            intent.setAction(null);
+            if (editor==null) createNote();
+            else if (!persisted.contains(editor.note.id)) editor.focusNewNote();
+            else {
+                editor.flush();
+                if (pendingWrites.contains(editor.note.id)) return;
+                if (editorKey!=null) resetProtectedEditor(false);
+                else { editor=null; showHome(false); }
+                createNote();
+            }
+            return;
+        }
+        if (!ReminderReceiver.ACTION.equals(intent.getAction())) return;
         String id=intent.getStringExtra(ReminderReceiver.NOTE);
         if (id==null || paused || busy) return;
-        NotesStore.Note target=find(id);
-        if (target==null || target.state==NotesStore.TRASH) return;
+        boolean widget=intent.getData()!=null && "graphite".equals(intent.getData().getScheme());
+        NotesStore.Note target=widget ? store.byId(id) : find(id);
+        if (target==null || target.state==NotesStore.TRASH || widget && target.protectedNote()) return;
         if (editor!=null) {
-            closeEditor();
-            if (editor!=null) return;
+            if (!widget) {
+                closeEditor();
+                if (editor!=null) return;
+            } else {
+                if (editor.note.id.equals(id)) { intent.removeExtra(ReminderReceiver.NOTE); return; }
+                editor.flush();
+                if (pendingWrites.contains(editor.note.id)) return;
+                if (editorKey!=null) resetProtectedEditor(false);
+                else { editor=null; showHome(false); }
+            }
         }
         intent.removeExtra(ReminderReceiver.NOTE);
         open(target,false);
@@ -340,6 +364,7 @@ public final class MainActivity extends FragmentActivity {
                 state.putString("note",editor.note.id);
                 if (!persisted.contains(editor.note.id) || pendingWrites.contains(editor.note.id))
                     state.putString("draft",editor.note.json().toString());
+                state.putString("inheritedTag",editor.note.inheritedTag);
             }
         } else saveListPosition();
         state.putString("tab",tab); state.putString("section",section); state.putString("filter",filter);
@@ -1646,7 +1671,7 @@ public final class MainActivity extends FragmentActivity {
         saveListPosition();
         NotesStore.Note draft=new NotesStore.Note();
         if (section.equals("folder")) draft.folder=filter;
-        if (section.equals("tag")) draft.tags.add(filter);
+        if (section.equals("tag")) { draft.inheritedTag=filter; draft.tags.add(filter); }
         open(draft,true);
     }
     private void open(NotesStore.Note note, boolean fresh) { open(note,fresh,""); }

@@ -1,0 +1,6 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android" android:minWidth="110dp"
+    android:minHeight="110dp" android:targetCellWidth="2" android:targetCellHeight="2"
+    android:maxResizeWidth="350dp" android:maxResizeHeight="250dp"
+    android:minResizeWidth="100dp" android:minResizeHeight="84dp" android:resizeMode="horizontal|vertical"
+    android:initialLayout="@layout/widget_note" android:previewLayout="@layout/widget_note"
+    android:configure="app.polya.notes.NoteWidgets$Configure" android:updatePeriodMillis="0" android:widgetCategory="home_screen"/>

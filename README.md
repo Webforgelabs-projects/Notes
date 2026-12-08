@@ -21,7 +21,7 @@
 <p align="center">
   <img src="docs/images/banner.png" width="100%" alt="Notes — A lightweight notes app for Android">
 </p>
-
+s
 Graphite Flow is a free, open-source app for quick ideas, personal writing, and checklists. Its native interface pairs graphite tones and Liquid Glass with light and dark themes. English and Russian are available in the app.
 
 ## Features
@@ -52,7 +52,7 @@ cd Notes
 The unsigned release APK is at `app/build/outputs/apk/release/app-release-unsigned.apk`. For a build you can install on a clean device, run `./gradlew :app:assembleDebug` and use `app/build/outputs/apk/debug/app-debug.apk`. On Windows, use `gradlew.bat`.
 
 To sign a release with your own key, run `./build-apk.sh [output.apk]` with `POLYA_KEYSTORE`, `POLYA_KEY_ALIAS`, and `POLYA_KEY_PASS_FILE` set locally. Android requires the same signing certificate to update an existing installation.
-
+s
 ## Support
 
 If you enjoy using Graphite Flow, you can [support Webforgelabs](https://notes-webforgelabs.netlify.app/support) or star the [repository](https://github.com/Webforgelabs-projects/Notes) to help others find it.

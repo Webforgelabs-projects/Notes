@@ -9,7 +9,7 @@ final class MarkdownInput {
     private static final Pattern BLOCK=Pattern.compile("^(#{1,6})[ \\t]+|^([*+-] \\[[ xX]\\] |[*+-] |>[ \\t]?)");
     private static final Pattern INLINE=Pattern.compile(
         "\\\\([\\\\*_~\u0060\\[\\]<>])|(\u0060+)([^\\n]+?)\\2|\\[([^\\]\\n]+)]\\((?:<([^>\\n]+)>|([^\\s)]+))\\)"
-        +"|(\\*\\*|__|~~|\\*|_)(?=\\S)([^\\n]+?)(?<=\\S)\\7|<(u|mark)>([^\\n]+?)</\\9>");
+        +"|(?<![*_~])(\\*{1,3}|_{1,3}|~~)(?![\\s*_~])([^\\n]+?)(?<![\\s*_~])\\7(?![*_~])|<(u|mark)>([^\\n]+?)</\\9>");
     private static final Pattern FENCE=Pattern.compile("^ {0,3}(\u0060{3,}|~{3,})(?:[^\\n]*)$");
 
     private MarkdownInput() {}
@@ -94,7 +94,11 @@ final class MarkdownInput {
             } else if (tokens.group(7)!=null) {
                 String marker=tokens.group(7);
                 inline(tokens.group(8),output,runs,depth+1);
-                add(runs,marker.equals("~~") ? "s" : marker.length()==2 ? "b" : "i","",start,output.length());
+                if (marker.equals("~~")) add(runs,"s","",start,output.length());
+                else {
+                    if (marker.length()>=2) add(runs,"b","",start,output.length());
+                    if (marker.length()!=2) add(runs,"i","",start,output.length());
+                }
             } else {
                 inline(tokens.group(10),output,runs,depth+1);
                 add(runs,tokens.group(9),"",start,output.length());

@@ -132,6 +132,40 @@ final class RichText {
         }
         set(text, kind, value, start, end, d);
     }
+    private static final class CheckBox extends ReplacementSpan {
+        final boolean checked;
+        final int ink, tick;
+        CheckBox(boolean checked,Design d) { this.checked=checked; ink=d.accent; tick=d.onAccent; }
+        @Override public int getSize(android.graphics.Paint paint,CharSequence text,int start,int end,
+            android.graphics.Paint.FontMetricsInt metrics) {
+            return (int)Math.ceil(paint.getTextSize()*1.08f);
+        }
+        @Override public void draw(android.graphics.Canvas canvas,CharSequence text,int start,int end,float x,
+            int top,int y,int bottom,android.graphics.Paint paint) {
+            float size=paint.getTextSize()*.78f;
+            float left=x+paint.getTextSize()*.08f;
+            float upper=y-paint.getTextSize()*.78f;
+            int color=paint.getColor();
+            float width=paint.getStrokeWidth();
+            android.graphics.Paint.Style style=paint.getStyle();
+            android.graphics.Paint.Cap cap=paint.getStrokeCap();
+            paint.setColor(color==tick ? ink : color);
+            paint.setStrokeWidth(size*.10f);
+            paint.setStyle(checked ? android.graphics.Paint.Style.FILL : android.graphics.Paint.Style.STROKE);
+            canvas.drawRoundRect(left,upper,left+size,upper+size,size*.24f,size*.24f,paint);
+            if (checked) {
+                paint.setColor(tick);
+                paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                canvas.drawLine(left+size*.25f,upper+size*.52f,left+size*.43f,upper+size*.69f,paint);
+                canvas.drawLine(left+size*.43f,upper+size*.69f,left+size*.75f,upper+size*.32f,paint);
+            }
+            paint.setColor(color);
+            paint.setStrokeWidth(width);
+            paint.setStyle(style);
+            paint.setStrokeCap(cap);
+        }
+    }
+
     static void decorate(Spannable text, Design d) {
         decorate(text,d,0,text.length());
     }
@@ -139,16 +173,22 @@ final class RichText {
     static void decorate(Spannable text,Design d,int start,int end) {
         start=Math.min(start,text.length());
         end=Math.min(end,text.length());
+        for (CheckBox box:text.getSpans(start,end,CheckBox.class)) text.removeSpan(box);
         for (LineInk ink : text.getSpans(start,end,LineInk.class)) text.removeSpan(ink);
         String value = text.subSequence(start,end).toString();
         for (int a = 0; a < value.length();) {
             int b = value.indexOf('\n', a);
             if (b < 0) b = value.length();
             if (value.startsWith(DONE, a)) {
-                text.setSpan(new LineInk(d.accent, false), start+a, start+a+1, 33);
+                text.setSpan(new CheckBox(true,d), start+a, start+a+1, 33);
+                text.setSpan(new LineInk(d.accent,false),start+a,start+a+1,33);
                 if (a+2 < b) text.setSpan(new LineInk(d.muted, true), start+a+2, start+b, 33);
             }
-            else if (value.startsWith(OPEN, a) || value.startsWith(BULLET, a) || value.startsWith(QUOTE, a))
+            else if (value.startsWith(OPEN,a)) {
+                text.setSpan(new CheckBox(false,d),start+a,start+a+1,33);
+                text.setSpan(new LineInk(d.accent,false),start+a,start+a+1,33);
+            }
+            else if (value.startsWith(BULLET, a) || value.startsWith(QUOTE, a))
                 text.setSpan(new LineInk(d.accent, false), start+a, start+a+1, 33);
             else if (value.startsWith(RULE, a)) text.setSpan(new LineInk(d.muted, false), start+a, start+b, 33);
             a = b + 1;

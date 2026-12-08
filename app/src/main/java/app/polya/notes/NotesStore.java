@@ -39,7 +39,7 @@ final class NotesStore extends SQLiteOpenHelper {
         String id = UUID.randomUUID().toString(), title = "", body = "", folder = "";
         long created = System.currentTimeMillis(), modified = created;
         long trashedAt;
-        String reminder="";
+        String reminder="", inheritedTag="";
         int repeat;
         String trashFolderId="";
         int state, previous, cursor;
@@ -52,7 +52,11 @@ final class NotesStore extends SQLiteOpenHelper {
         boolean locked() { return !sealed.isEmpty(); }
         boolean protectedNote() { return !secretRef.isEmpty(); }
         String label() { if (locked()) return t(R.string.ui_protected_note); return title.trim().isEmpty() ? t(R.string.ui_untitled) : title.trim(); }
-        boolean hasContent() { return locked() || !title.trim().isEmpty() || !body.trim().isEmpty() || !attachments.isEmpty() || !tags.isEmpty(); }
+        private static boolean visible(int codePoint) {
+            return !Character.isWhitespace(codePoint) && !Character.isSpaceChar(codePoint) && codePoint!=0x85;
+        }
+        boolean hasContent() { return locked() || title.codePoints().anyMatch(Note::visible) || body.codePoints().anyMatch(Note::visible) || !attachments.isEmpty() || !reminder.isEmpty() || pinned || favorite
+            || tags.stream().anyMatch(tag -> !tag.equals(inheritedTag)); }
         JSONObject json() {
             if (locked()) return withTrashFolder(object("id",id,"secretRef",secretRef,"sealed",sealed,
                 "encryptedFiles",new JSONArray(encryptedFiles),"folder",folder,"created",created,"modified",modified,
@@ -109,8 +113,11 @@ final class NotesStore extends SQLiteOpenHelper {
 
     }
 
+    private final Context application;
+
     NotesStore(Context c) {
         super(c, "polya.db", null, 4);
+        application=c.getApplicationContext();
         files = new File(c.getFilesDir(), "attachments");
         if (!files.isDirectory() && !files.mkdirs()) throw new IllegalStateException("Cannot create attachment directory");
         protectedFiles=new File(c.getFilesDir(),"protected-attachments");
@@ -214,12 +221,14 @@ final class NotesStore extends SQLiteOpenHelper {
             note.trashedAt=0;
             note.trashFolderId="";
         } else if (note.trashedAt==0) note.trashedAt=System.currentTimeMillis();
+        if (note.protectedNote() || note.state==TRASH) NoteWidgets.redact(application,note.id);
         ContentValues row=new ContentValues();
         row.put("id",note.id);
         row.put("payload",note.json().toString());
         row.put("trashed_at",note.trashedAt);
         if (db.insertWithOnConflict("notes",null,row,SQLiteDatabase.CONFLICT_REPLACE)<0)
             throw new IllegalStateException("Write failed");
+        if (!db.inTransaction()) NoteWidgets.refresh(application);
     }
 
     private Note readNote(SQLiteDatabase db,String id) {
@@ -269,7 +278,7 @@ final class NotesStore extends SQLiteOpenHelper {
                 changed.add(note);
             }
             db.setTransactionSuccessful();
-        } finally { db.endTransaction(); }
+        } finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
         return changed;
     }
 
@@ -312,7 +321,7 @@ final class NotesStore extends SQLiteOpenHelper {
             optionSave("folders",new JSONArray(remaining).toString());
             db.setTransactionSuccessful();
             return changed;
-        } finally { db.endTransaction(); }
+        } finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
     }
 
     boolean hasPassword() { return !option(VAULT,"").isEmpty(); }
@@ -354,7 +363,7 @@ final class NotesStore extends SQLiteOpenHelper {
                 optionSave(BackupCipher.OPTION,backupProfile);
                 optionSave(BiometricVault.OPTION,"");
                 db.setTransactionSuccessful();
-            } finally { db.endTransaction(); }
+            } finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
         } finally { Vault.forget(key); }
     }
 
@@ -372,7 +381,7 @@ final class NotesStore extends SQLiteOpenHelper {
             if (initial!=null) optionSave(VAULT,initial);
             optionSave(BackupCipher.OPTION,profile);
             db.setTransactionSuccessful();
-        } finally { db.endTransaction(); }
+        } finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
     }
 
     Note sealNote(Note note,byte[] key) throws Exception {
@@ -433,7 +442,7 @@ final class NotesStore extends SQLiteOpenHelper {
                 optionSave(SCRUB,cleanup.toString());
                 save(stub);
                 db.setTransactionSuccessful();
-            } finally { db.endTransaction(); }
+            } finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
             success=true;
             return stub;
         } finally { if (!success) for (File f:staged) f.delete(); }
@@ -530,7 +539,7 @@ final class NotesStore extends SQLiteOpenHelper {
         try {
             for (Note n : notes) save(n);
             db.setTransactionSuccessful();
-        } finally { db.endTransaction(); }
+        } finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
     }
     void remove(Collection<Note> notes,byte[] key) throws Exception {
         SQLiteDatabase db = getWritableDatabase();
@@ -545,10 +554,11 @@ final class NotesStore extends SQLiteOpenHelper {
                 deleteNote(db,n.id);
             }
             db.setTransactionSuccessful();
-        } finally { db.endTransaction(); }
+        } finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
     }
     private void deleteNote(SQLiteDatabase db,String id) {
         db.delete("restore_receipts","local_id=?",new String[]{id});
+        NoteWidgets.redact(application,id);
         db.delete("notes","id=?",new String[]{id});
     }
 
@@ -568,7 +578,7 @@ final class NotesStore extends SQLiteOpenHelper {
             }
             db.setTransactionSuccessful();
         } catch (JSONException error) { throw new IllegalStateException(error); }
-        finally { db.endTransaction(); }
+        finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
         return restored;
     }
 
@@ -600,7 +610,7 @@ final class NotesStore extends SQLiteOpenHelper {
             }
             for (String id:removed) deleteNote(db,id);
             db.setTransactionSuccessful();
-        } finally { db.endTransaction(); }
+        } finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
         cleanFiles(plain);
         cleanEncrypted(sealed);
         return removed;
@@ -639,7 +649,7 @@ final class NotesStore extends SQLiteOpenHelper {
             optionSave(key, new JSONArray(names).toString());
             for (Note n : adjusted) save(n);
             db.setTransactionSuccessful();
-        } finally { db.endTransaction(); }
+        } finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
     }
     interface SnapshotVisitor { void accept(Note note) throws Exception; }
 
@@ -675,7 +685,7 @@ final class NotesStore extends SQLiteOpenHelper {
             namesSave(key,names,adjusted);
             db.setTransactionSuccessful();
         } catch (JSONException error) { throw new IllegalStateException(error); }
-        finally { db.endTransaction(); }
+        finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
     }
 
     JSONObject backupMetadata(boolean includeFolderIds) throws Exception {
@@ -781,7 +791,7 @@ final class NotesStore extends SQLiteOpenHelper {
             if (error instanceof java.util.concurrent.CancellationException) throw (java.util.concurrent.CancellationException)error;
             if (error instanceof IOException) throw (IOException)error;
             throw new IOException("Could not write backup",error);
-        } finally { db.endTransaction(); }
+        } finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
     }
 
     synchronized void writeExport(OutputStream target) throws IOException { writeExport(target,NO_PROGRESS); }
@@ -812,7 +822,7 @@ final class NotesStore extends SQLiteOpenHelper {
             return omitted;
         } catch (java.util.concurrent.CancellationException error) { throw error; }
         catch (Exception error) { throw new IOException(error); }
-        finally { db.endTransaction(); }
+        finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
     }
 
     private static void archiveFile(ZipOutputStream zip,String prefix,File directory,String id,long limit) throws IOException {
@@ -1049,7 +1059,7 @@ final class NotesStore extends SQLiteOpenHelper {
                 restoreSettings(header.optJSONObject("settings"),emptyLibrary);
                 progress.update(imported.size(),header.getLong("rowsCount"));
                 db.setTransactionSuccessful();
-            } finally { db.endTransaction(); }
+            } finally { db.endTransaction(); if (!db.inTransaction()) NoteWidgets.refresh(application); }
             success=true;
             try { cleanFiles(superseded); cleanEncrypted(supersededProtected); }
             catch (RuntimeException ignored) { android.util.Log.w("Graphite","Restore cleanup incomplete"); }
