@@ -6,6 +6,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 final class MarkdownInput {
+    static final Pattern HEADING=Pattern.compile("^(#{1,6})[ \t]+");
+    private static final Pattern EXPORTED_HEADING=Pattern.compile("^(#{2,7})[ \t]+");
     private static final Pattern BLOCK=Pattern.compile("^(#{1,6})[ \\t]+|^([*+-] \\[[ xX]\\] |[*+-] |>[ \\t]?)");
     private static final Pattern INLINE=Pattern.compile(
         "\\\\([\\\\*_~\u0060\\[\\]<>])|(\u0060+)([^\\n]+?)\\2|\\[([^\\]\\n]+)]\\((?:<([^>\\n]+)>|([^\\s)]+))\\)"
@@ -15,6 +17,10 @@ final class MarkdownInput {
     private MarkdownInput() {}
 
     static CharSequence render(String input,Design design,boolean imported) {
+        return render(input,design,imported,true);
+    }
+
+    static CharSequence render(String input,Design design,boolean imported,boolean startsAtLine) {
         SpannableStringBuilder text=new SpannableStringBuilder();
         JSONArray runs=new JSONArray();
         String[] lines=input.split("\n",-1);
@@ -45,12 +51,12 @@ final class MarkdownInput {
                 continue;
             }
             int start=text.length();
-            Matcher marker=BLOCK.matcher(line);
+            Matcher marker=(imported && line.startsWith("####### ") ? EXPORTED_HEADING : BLOCK).matcher(line);
             String heading=null;
-            if (marker.find()) {
+            if (marker.find() && (marker.group(1)==null || (i>0 || startsAtLine) && marker.end()<line.length())) {
                 if (marker.group(1)!=null) {
                     int level=marker.group(1).length()-(imported ? 1 : 0);
-                    heading="h"+Math.min(3,Math.max(1,level));
+                    heading="h"+Math.max(1,level);
                 } else {
                     String prefix=marker.group(2);
                     text.append(prefix.startsWith(">") ? RichText.QUOTE :

@@ -8,7 +8,7 @@ import java.util.*;
 
 final class RichText {
     static final String BULLET = "• ", OPEN = "☐ ", DONE = "☑ ", QUOTE = "❯ ", RULE = "────────────";
-    static final String[] TYPES = {"h1", "h2", "h3", "codeblock", "b", "i", "u", "s", "mark", "link", "code"};
+    static final String[] TYPES = {"h1", "h2", "h3", "h4", "h5", "h6", "codeblock", "b", "i", "u", "s", "mark", "link", "code"};
     private static final Set<String> KNOWN = new HashSet<>(Arrays.asList(TYPES));
 
     static final class Mark extends CharacterStyle implements UpdateAppearance, UpdateLayout {
@@ -22,6 +22,9 @@ final class RichText {
                 case "h1": heading(p, 1.66f); break;
                 case "h2": heading(p, 1.36f); break;
                 case "h3": heading(p, 1.16f); break;
+                case "h4": heading(p, 1.10f); break;
+                case "h5": heading(p, 1.04f); break;
+                case "h6": heading(p, 1.00f); break;
                 case "b": font(p, Typeface.BOLD); break;
                 case "i": font(p, Typeface.ITALIC); break;
                 case "u": p.setUnderlineText(true); break;
@@ -241,8 +244,11 @@ final class RichText {
             } else if (line.startsWith(BULLET) || line.startsWith(QUOTE)) {
                 out.append(line.startsWith(BULLET) ? "- " : "> "); start += 2;
             } else {
-                for (ExportRun r : runs) if (r.kind.matches("h[123]") && r.start <= start && r.end > start) {
-                    out.append(r.kind.equals("h1") ? "## " : r.kind.equals("h2") ? "### " : "#### ");
+                for (ExportRun r : runs) if (r.kind.matches("h[1-6]") && r.start <= start && r.end > start) {
+                    int level=r.kind.charAt(1)-'0';
+                    int hashes=attachmentPath==null ? level : level+1;
+                    for (int i=0;i<hashes;i++) out.append('#');
+                    out.append(' ');
                     break;
                 }
             }

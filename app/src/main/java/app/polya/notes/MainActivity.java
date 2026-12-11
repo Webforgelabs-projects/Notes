@@ -131,11 +131,17 @@ public final class MainActivity extends FragmentActivity {
                     notes.set(notes.indexOf(previous),draft);
                 }
                 draft.inheritedTag=saved.getString("inheritedTag","");
-                if (previous!=null || draft.hasContent()) pendingWrites.add(draft.id);
+                draft.newDraft=saved.getBoolean("newDraft");
+                if (!draft.emptyDraft() && (previous!=null || draft.hasContent())) pendingWrites.add(draft.id);
                 previous=draft;
             } catch (org.json.JSONException ignored) {}
         }
-        if (previous == null) showHome(false); else open(previous, false);
+        if (previous == null) showHome(false);
+        else {
+            previous.newDraft=saved.getBoolean("newDraft");
+            previous.inheritedTag=saved.getString("inheritedTag","");
+            open(previous,false);
+        }
         try { TrashCleanup.schedule(this); }
         catch (RuntimeException error) { android.util.Log.w("Polya","Unable to schedule trash cleanup"); }
         TrashCleanup.listen(this);
@@ -365,6 +371,7 @@ public final class MainActivity extends FragmentActivity {
                 if (!persisted.contains(editor.note.id) || pendingWrites.contains(editor.note.id))
                     state.putString("draft",editor.note.json().toString());
                 state.putString("inheritedTag",editor.note.inheritedTag);
+                state.putBoolean("newDraft",editor.note.newDraft);
             }
         } else saveListPosition();
         state.putString("tab",tab); state.putString("section",section); state.putString("filter",filter);
@@ -1670,6 +1677,7 @@ public final class MainActivity extends FragmentActivity {
     private void createNote() {
         saveListPosition();
         NotesStore.Note draft=new NotesStore.Note();
+        draft.newDraft=true;
         if (section.equals("folder")) draft.folder=filter;
         if (section.equals("tag")) { draft.inheritedTag=filter; draft.tags.add(filter); }
         open(draft,true);
@@ -1713,6 +1721,20 @@ public final class MainActivity extends FragmentActivity {
         });
     }
     void saveDraft(NotesStore.Note n,boolean changed,boolean cursorChanged) {
+        if (n.emptyDraft()) {
+            try {
+                if (persisted.contains(n.id)) {
+                    store.remove(Collections.singletonList(n),null);
+                    persisted.remove(n.id);
+                    notes.removeIf(row -> row.id.equals(n.id));
+                }
+                pendingWrites.remove(n.id);
+            } catch (Exception error) {
+                pendingWrites.add(n.id);
+                failure(t(R.string.ui_couldn_t_save_the_note_free),error);
+            }
+            return;
+        }
         if (!changed && !cursorChanged && !pendingWrites.contains(n.id)) return;
         if (!persisted.contains(n.id) && !n.hasContent()) return;
         if (changed) n.modified=System.currentTimeMillis();

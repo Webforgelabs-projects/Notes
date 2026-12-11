@@ -55,6 +55,32 @@ final class NotesStore extends SQLiteOpenHelper {
         private static boolean visible(int codePoint) {
             return !Character.isWhitespace(codePoint) && !Character.isSpaceChar(codePoint) && codePoint!=0x85;
         }
+        boolean newDraft;
+        boolean emptyDraft() {
+            if (!newDraft || protectedNote() || !attachments.isEmpty() || !reminder.isEmpty()
+                || pinned || favorite || tags.stream().anyMatch(tag -> !tag.equals(inheritedTag))
+                || title.codePoints().anyMatch(Note::draftCharacter)) return false;
+            int start=0;
+            while (start<body.length()) {
+                int end=body.indexOf('\n',start);
+                if (end<0) end=body.length();
+                String line=body.substring(start,end);
+                for (String marker : new String[]{RichText.OPEN,RichText.DONE,RichText.BULLET,RichText.QUOTE})
+                    if (line.startsWith(marker) || line.equals(marker.trim())) {
+                        line=line.substring(Math.min(line.length(),marker.length()));
+                        break;
+                    }
+                if (!line.equals(RichText.RULE) && !line.matches("[0-9]+\\. [\\s\\p{Z}\\p{Cf}]*")
+                    && line.codePoints().anyMatch(Note::draftCharacter)) return false;
+                start=end+1;
+            }
+            return true;
+        }
+
+        private static boolean draftCharacter(int codePoint) {
+            return visible(codePoint) && Character.getType(codePoint)!=Character.FORMAT;
+        }
+
         boolean hasContent() { return locked() || title.codePoints().anyMatch(Note::visible) || body.codePoints().anyMatch(Note::visible) || !attachments.isEmpty() || !reminder.isEmpty() || pinned || favorite
             || tags.stream().anyMatch(tag -> !tag.equals(inheritedTag)); }
         JSONObject json() {

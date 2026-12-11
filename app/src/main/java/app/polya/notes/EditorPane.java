@@ -13,6 +13,8 @@ import android.text.style.CharacterStyle;
 import android.text.style.UpdateAppearance;
 import android.view.*;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 import android.widget.*;
 import org.json.JSONArray;
 import java.io.File;
@@ -20,7 +22,7 @@ import java.util.*;
 import java.util.regex.*;
 
 final class EditorPane extends LinearLayout {
-    private static final Pattern MARKDOWN_PREFIX = Pattern.compile("^(#{1,3}|[-*]|>|- \\[ \\]|- \\[x\\]|[0-9]+\\.) $");
+    private static final Pattern MARKDOWN_PREFIX = Pattern.compile("^([-*]|>|- \\[ \\]|- \\[x\\]|[0-9]+\\.) $");
     private static final Pattern HASHTAG = Pattern.compile("(?:^|\\s)#([\\p{L}\\p{N}_/-]*)$");
     private static final Pattern NUMBERED=Pattern.compile("^([0-9]{1,9})\\. ");
     private static final Pattern MARKDOWN_INLINE=Pattern.compile(
@@ -51,6 +53,9 @@ final class EditorPane extends LinearLayout {
     private final Deque<Draft> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
     private final Map<String, Boolean> typing = new LinkedHashMap<>();
     private String pendingBlock;
+    private int headingLine=-1;
+    private int pendingHeadingEdit=-1;
+    private final Runnable formatHeading=this::formatPendingHeading;
     private boolean internal, keyboard;
     private int editStart, editCount;
     private long lastHistory;
@@ -660,16 +665,23 @@ final class EditorPane extends LinearLayout {
                                 if (mode.getValue()) RichText.extend(value,mode.getKey(),"",editStart,end,d);
                                 else RichText.clear(value,mode.getKey(),editStart,end);
                             }
-                            if (pendingBlock != null && value.charAt(end - 1) != '\n')
-                                RichText.extend(value,pendingBlock,"",lineStart(value,end),end,d);
-                            if (editCount>1) {
+                            String block=pendingBlock;
+                            int blockStart=lineStart(value,editStart);
+                            boolean headingCandidate=blockStart<value.length() && value.charAt(blockStart)=='#';
+                            if (editCount>1 && (!headingCandidate || lineStart(value,end)!=blockStart)) {
                                 int begin=editStart, finish=end;
                                 String raw=value.subSequence(begin,finish).toString();
                                 if (raw.length()<=96_000) {
-                                    CharSequence rendered=MarkdownInput.render(raw,d,false);
+                                    CharSequence rendered=MarkdownInput.render(raw,d,false,begin==blockStart);
                                     if (rendered!=null) value.replace(begin,finish,rendered);
                                 }
-                            } else markdown(value,end);
+                            } else if (editCount==1) markdown(value,end);
+                            if (block!=null && block.equals(pendingBlock) &&
+                                (headingLine<0 || headingLine==blockStart)) {
+                                int blockEnd=lineEnd(value,blockStart);
+                                if (blockEnd>blockStart) RichText.extend(value,block,"",blockStart,blockEnd,d);
+                                if (lineStart(value,Math.min(value.length(),end))!=blockStart) pendingBlock=null;
+                            }
                         }
                     }
                     if (BaseInputConnectionHelper.compositionEnd(value)<0) {
@@ -679,6 +691,13 @@ final class EditorPane extends LinearLayout {
                             renumberLists(value,editStart,Math.min(value.length(),end));
                         RichText.decorate(value,d,lineStart(value,editStart),lineEnd(value,Math.min(value.length(),end))+1);
                     }
+                    int changedLine=lineStart(value,editStart);
+                    if (headingLine>=0 && (pendingBlock==null || headingLine!=changedLine)) {
+                        pendingBlock=null;
+                        headingLine=-1;
+                    }
+                    if (changedLine<value.length() && value.charAt(changedLine)=='#')
+                        queueHeading(changedLine);
                     keepCaretVisible();
                 }
                 internal = false;
@@ -730,10 +749,7 @@ final class EditorPane extends LinearLayout {
         }
         if (last == ' ' && prefix.matches()) {
             String type = prefix.group(1);
-            if (type.startsWith("#")) {
-                text.delete(start,cursor);
-                pendingBlock = "h" + type.length();
-            } else if (!type.matches("[0-9]+\\.")) {
+            if (!type.matches("[0-9]+\\.")) {
                 String replacement = type.equals(">") ? RichText.QUOTE : type.equals("- [x]") ? RichText.DONE :
                     type.equals("- [ ]") ? RichText.OPEN : RichText.BULLET;
                 text.replace(start,cursor,replacement);
@@ -752,6 +768,49 @@ final class EditorPane extends LinearLayout {
             if (type.length()!=2 || type.equals("~~"))
                 RichText.extend(text,type.equals("~~") ? "s" : type.equals("`") ? "code" : "i","",a,a+middle.length(),d);
         }
+    }
+
+    private void queueHeading(int offset) {
+        pendingHeadingEdit=offset;
+        if (!handler.hasCallbacks(formatHeading)) handler.post(formatHeading);
+    }
+
+    private void formatPendingHeading() {
+        handler.removeCallbacks(formatHeading);
+        if (pendingHeadingEdit<0 || readOnly || internal) return;
+        int offset=pendingHeadingEdit;
+        pendingHeadingEdit=-1;
+        if (host.editor!=this) return;
+        Editable text=body.getText();
+        if (BaseInputConnectionHelper.compositionEnd(text)>=0) return;
+        int start=lineStart(text,offset);
+        if (start>=text.length() || text.charAt(start)!='#') return;
+        int end=lineEnd(text,start);
+        if (end-start>8192) return;
+        Matcher marker=MarkdownInput.HEADING.matcher(text.subSequence(start,end));
+        if (!marker.find() || marker.end()==end-start) return;
+        int prefix=marker.end();
+        String kind="h"+marker.group(1).length();
+        int anchor=Selection.getSelectionStart(text), caret=Selection.getSelectionEnd(text);
+        internal=true;
+        try {
+            text.delete(start,start+prefix);
+            end-=prefix;
+            for (int i=1;i<=6;i++) RichText.clear(text,"h"+i,start,end);
+            RichText.extend(text,kind,"",start,end,d);
+            if (anchor>=0 && caret>=0)
+                Selection.setSelection(text,afterHeadingPrefix(anchor,start,prefix),
+                    afterHeadingPrefix(caret,start,prefix));
+            if (caret>=start+prefix && caret<=end+prefix) {
+                headingLine=start;
+                pendingBlock=kind;
+            }
+        } finally { internal=false; }
+        queueSave();
+    }
+
+    private static int afterHeadingPrefix(int offset,int start,int prefix) {
+        return offset<=start ? offset : Math.max(start,offset-prefix);
     }
 
     private static final class BaseInputConnectionHelper {
@@ -794,7 +853,7 @@ final class EditorPane extends LinearLayout {
         title.setText(next.title);
         body.setText(RichText.decode(next.body,next.styles,d));
         body.setSelection(Math.min(next.start,body.length()),Math.min(next.end,body.length()));
-        typing.clear(); pendingBlock = null; lastHistory = 0;
+        typing.clear(); pendingBlock = null; headingLine=-1; pendingHeadingEdit=-1; lastHistory = 0;
         internal = false;
         queueSave();
     }
@@ -809,6 +868,7 @@ final class EditorPane extends LinearLayout {
     }
 
     void flush() {
+        formatPendingHeading();
         handler.removeCallbacks(save);
         if (readOnly) return;
         Draft s = snapshot();
@@ -881,7 +941,7 @@ final class EditorPane extends LinearLayout {
         if (prefix.equals(RichText.DONE)) return RichText.OPEN;
         if (!prefix.isEmpty()) return Character.isDigit(prefix.charAt(0)) ? "1. " : prefix;
         if (start==end && pendingBlock!=null) return pendingBlock;
-        for (String kind : new String[]{"h1","h2","h3","codeblock"}) {
+        for (String kind : new String[]{"h1","h2","h3","h4","h5","h6","codeblock"}) {
             if (start<end && RichText.covers(text,kind,start,end)) return kind;
         }
         return "";
@@ -939,7 +999,7 @@ final class EditorPane extends LinearLayout {
         Editable text = body.getText();
         int start = lineStart(text,selected[0]), end = lineEnd(text,selected[1]);
         remember(true);
-        for (String old : new String[]{"h1","h2","h3","codeblock"}) RichText.clear(text,old,start,end);
+        for (String old : new String[]{"h1","h2","h3","h4","h5","h6","codeblock"}) RichText.clear(text,old,start,end);
         if (!type.isEmpty()) {
             RichText.set(text,type,"",start,end,d);
             pendingBlock = type;
@@ -1094,6 +1154,30 @@ final class EditorPane extends LinearLayout {
         private RichText.Run link;
         private float downX, downY;
         BodyEdit(Context context) { super(context); }
+        @Override public InputConnection onCreateInputConnection(EditorInfo info) {
+            InputConnection base=super.onCreateInputConnection(info);
+            if (base==null || readOnly) return base;
+            return new InputConnectionWrapper(base,false) {
+                @Override public boolean finishComposingText() {
+                    boolean result=super.finishComposingText();
+                    checkCommittedHeading();
+                    return result;
+                }
+                @Override public boolean commitText(CharSequence text,int newCursorPosition) {
+                    boolean result=super.commitText(text,newCursorPosition);
+                    checkCommittedHeading();
+                    return result;
+                }
+            };
+        }
+
+        private void checkCommittedHeading() {
+            if (internal || getSelectionEnd()<0) return;
+            Editable text=getText();
+            int line=lineStart(text,getSelectionEnd());
+            if (line<text.length() && text.charAt(line)=='#') queueHeading(line);
+        }
+
         @Override protected void onSelectionChanged(int start,int end) {
             super.onSelectionChanged(start,end);
             if (body != null && suggestions != null) {
